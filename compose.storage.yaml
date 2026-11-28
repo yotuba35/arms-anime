@@ -1,0 +1,18 @@
+services:
+  scanner:
+    image: arms:0.2.2-alpha-media
+    build:
+      target: media
+    environment:
+      ARMS_NAS: /recordings
+      ARMS_NAS_EXPORT: "${ARMS_NAS_EXPORT:?Set ARMS_NAS_EXPORT}"
+      ARMS_MIN_FREE_GIB: "${ARMS_MIN_FREE_GIB:-20}"
+      ARMS_QNAP_ENABLED: "${ARMS_QNAP_ENABLED:-0}"
+      ARMS_ENCODE_PROFILE: "${ARMS_ENCODE_PROFILE:-}"
+    volumes:
+      - type: bind
+        source: "${ARMS_STORAGE_PATH:?Set ARMS_STORAGE_PATH}"
+        target: /recordings
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
+  <title id="title">ARMs — Anime Recording &amp; Media System</title>
+  <desc id="desc">Less scheduling. More anime.</desc>
+  <rect width="1200" height="360" rx="30" fill="#101E1B"/>
+  <path d="M742 269h362M803 225h301M864 181h240M925 137h179M986 93h118" fill="none" stroke="#137F6B" stroke-width="2" opacity=".46"/>
+  <g fill="#5DE0BA" opacity=".83"><circle cx="742" cy="269" r="5"/><circle cx="803" cy="225" r="5"/><circle cx="864" cy="181" r="5"/><circle cx="925" cy="137" r="5"/><circle cx="986" cy="93" r="5"/></g>
+  <g transform="translate(76 68) scale(1.62)">
+    <rect width="64" height="64" rx="17" fill="#137F6B"/>
+    <path d="M20 25v14m12-22v30m12-22v14" fill="none" stroke="#5DE0BA" stroke-width="6" stroke-linecap="round"/>
+  </g>
+  <g font-family="system-ui,sans-serif">
+    <text x="201" y="154" font-size="108" font-weight="800" letter-spacing="-5" fill="#F0FFF9">ARM<tspan fill="#5DE0BA">s</tspan></text>
+    <text x="76" y="225" font-size="34" font-weight="600" fill="#F0FFF9">Anime Recording &amp; Media System</text>
+    <text x="76" y="281" font-size="28" fill="#5DE0BA">Less scheduling. More anime.</text>
+  </g>
+</svg>

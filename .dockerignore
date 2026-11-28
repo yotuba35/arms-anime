@@ -1,0 +1,12 @@
+**
+!arms/
+!arms/*.py
+!arms/web/
+!arms/web/*
+!tests/
+!tests/*.py
+!requirements.txt
+!requirements-test.txt
+!pyproject.toml
+!README.md
+!LICENSE

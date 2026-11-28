@@ -1,0 +1,37 @@
+name: arms-anime
+services:
+  scanner:
+    image: arms:0.2.2-alpha
+    build: .
+    command: ["daemon", "--mode", "dry-run"]
+    environment:
+      ARMS_EPG_URL: "${ARMS_EPG_URL:?Set ARMS_EPG_URL}"
+      ARMS_MIRAKURUN_URL: "${ARMS_MIRAKURUN_URL:?Set ARMS_MIRAKURUN_URL}"
+      ARMS_ENABLE_AUTO: "0"
+      ARMS_CALENDAR_ENABLED: "${ARMS_CALENDAR_ENABLED:-1}"
+      ARMS_SCAN_INTERVAL: "${ARMS_SCAN_INTERVAL:-900}"
+      ARMS_PUBLISH_REPLICA: /snapshot
+      ARMS_STATION_IDS: "${ARMS_STATION_IDS:-}"
+      ARMS_RECORDING_ROOT: "${ARMS_RECORDING_ROOT:-recorded}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - arms-data:/data
+      - ui-snapshot:/snapshot
+  ui:
+    image: arms:0.2.2-alpha
+    command: ["serve", "--host", "0.0.0.0"]
+    environment:
+      ARMS_DATA: /snapshot/current
+      ARMS_EPG_URL: "${ARMS_EPG_URL:?Set ARMS_EPG_URL}"
+      ARMS_MIRAKURUN_URL: "${ARMS_MIRAKURUN_URL:?Set ARMS_MIRAKURUN_URL}"
+      ARMS_SCAN_INTERVAL: "${ARMS_SCAN_INTERVAL:-900}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${ARMS_UI_PORT:-8212}:8080"
+    volumes:
+      - ui-snapshot:/snapshot:ro
+volumes:
+  arms-data:
+  ui-snapshot:

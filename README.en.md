@@ -1,0 +1,79 @@
+![ARMs — Anime Recording & Media System](branding/banner.svg)
+
+[日本語](README.md) · [Brand guide](BRAND.md) · [Release checklist](OSS-RELEASE-CHECKLIST.md)
+
+**Less scheduling. More anime.**
+
+ARMs (pronounced “arms”) is a self-hosted anime recording manager for EPGStation and Mirakurun. It compares listings against recording history and shows missing episodes, alternative broadcasts, and the evidence behind duplicate decisions. The first release candidate is v0.2.2-alpha.
+
+## Available in this candidate
+
+- EPG ingestion, episode identification, channel access policies, duplicate detection, and tuner conflict checks
+- Optional Syoboi Calendar matching with an EPG-only fallback
+- Six read-only web views with light and dark themes
+- Dry Run, explicitly approved Trial scheduling, and recording reconciliation. Booking writes are limited to EPGStation 2.10.0. Standard Compose runs Dry Run with Auto disabled.
+- Optional read-only NFS inventory and compatible QNAP queue observation
+
+## Try the fictional demo
+
+```sh
+docker build -t arms:0.2.2-alpha .
+docker run --rm -p 127.0.0.1:8212:8080 arms:0.2.2-alpha demo --host 0.0.0.0
+```
+
+Open [http://127.0.0.1:8212](http://127.0.0.1:8212). The Japanese UI uses a temporary fictional database and needs no upstream services.
+
+[Desktop light demo](branding/demo-light.png) · [Mobile dark demo](branding/demo-dark.png)
+
+## Connect to EPGStation
+
+```sh
+cp .env.example .env
+# Set ARMS_EPG_URL and ARMS_MIRAKURUN_URL in .env.
+docker compose up --build -d
+docker compose logs scanner
+docker compose exec scanner arms report
+```
+
+Use API base URLs that resolve from the containers. Join both ARMs services to the relevant shared Docker network if you use service names from another Compose project. For an API already reachable via the host gateway, use `host.docker.internal`. The dashboard listens on loopback and displays a read-only SQLite snapshot after the first successful scan. Allow access only from trusted clients because the UI displays recording metadata.
+
+| Setting | Purpose |
+| --- | --- |
+| `ARMS_EPG_URL`, `ARMS_MIRAKURUN_URL` | API base URLs |
+| `ARMS_SCAN_INTERVAL` | Scan interval in seconds, default 900, minimum 60 |
+| `ARMS_CALENDAR_ENABLED` | Set to `0` to disable Syoboi Calendar |
+| `ARMS_UI_PORT` | Loopback UI port, default 8212 |
+| `ARMS_DATA` | CLI data directory, defaults to `data` on the host |
+| `ARMS_STATION_IDS` | Optional JSON object mapping EPGStation channel IDs to Syoboi ChIDs |
+| `ARMS_RECORDING_ROOT` | EPGStation recording destination name, CLI default `recorded` |
+
+For optional NFS inventory, set `ARMS_STORAGE_PATH`, `ARMS_NAS_EXPORT`, and optionally `ARMS_MIN_FREE_GIB`, then start with `docker compose -f compose.yaml -f compose.storage.yaml up --build -d`. Set `ARMS_QNAP_ENABLED=1` for a compatible queue. Set `ARMS_ENCODE_PROFILE` to the name of a configured EPGStation encode profile to use it. ARMs retains the original TS.
+
+## Migrate legacy ARM data
+
+On Linux, install the CLI with `python3 -m venv .venv && .venv/bin/pip install .`. Use a dedicated virtual environment because the separate PyPI project named `arms` installs the same command. Start with a **SQLite backup** and use a separate destination.
+
+```sh
+export ARMS_DATA="$PWD/data"
+.venv/bin/arms migrate-legacy /path/to/arm-backup.sqlite
+.venv/bin/arms report
+```
+
+Migration preserves history, channel policies, and the booking ledger. It clears the legacy Trial approval, sets a booking stop marker, and refuses to overwrite a database. Move local settings to the corresponding `ARMS_…` variables. The CLI recognizes legacy keys when new keys are absent. Recreate custom encode and station mappings explicitly.
+
+For Compose, build the scanner before the first startup. The container user needs read access to the backup.
+
+```sh
+docker compose build scanner
+docker compose run --rm --no-deps \
+  -v "$PWD/backups/arm-backup.sqlite:/tmp/legacy.sqlite:ro" \
+  scanner migrate-legacy /tmp/legacy.sqlite
+```
+
+## Roadmap
+
+- Jellyfin integration
+- Series catalog and known episode totals
+- Poster artwork in the library
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Draft MIT license](LICENSE)

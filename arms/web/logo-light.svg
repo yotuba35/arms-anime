@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 238 72" role="img" aria-label="ARMs">
+  <g transform="translate(4 4)">
+  <rect width="64" height="64" rx="17" fill="#137F6B"/>
+  <path d="M20 25v14m12-22v30m12-22v14" fill="none" stroke="#5DE0BA" stroke-width="6" stroke-linecap="round"/>
+  </g>
+  <text x="82" y="54" fill="#101E1B" font-family="system-ui,sans-serif" font-size="52" font-weight="800" letter-spacing="-2">ARM<tspan fill="#5DE0BA" stroke="#175044" stroke-width="1.2" paint-order="stroke">s</tspan></text>
+</svg>

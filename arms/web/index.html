@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f3f6f5">
+  <title>ARMs · アニメ録画管理</title>
+  <link rel="icon" type="image/svg+xml" href="/ui/assets/favicon.svg">
+  <link rel="stylesheet" href="/ui/assets/style.css">
+  <script src="/ui/assets/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#content">内容へ移動</a>
+  <aside class="sidebar">
+    <a class="brand" href="#dashboard" aria-label="ARMs ダッシュボード">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <small>アニメ録画管理</small>
+    </a>
+    <nav aria-label="メイン">
+      <a href="#dashboard"><span aria-hidden="true">◈</span>ダッシュボード</a>
+      <a href="#library"><span aria-hidden="true">▥</span>作品ライブラリ</a>
+      <a href="#recordings"><span aria-hidden="true">▦</span>録画管理</a>
+      <a href="#review"><span aria-hidden="true">◇</span>確認・重複排除</a>
+      <a href="#trial"><span aria-hidden="true">◉</span>Trial</a>
+      <a href="#system"><span aria-hidden="true">⚙</span>システム</a>
+    </nav>
+    <footer><i class="signal"></i>読み取り専用 <small>v0.2.2-alpha</small></footer>
+  </aside>
+  <div class="layout">
+    <header class="topbar"><span>録画管理 <b>/</b> <strong id="breadcrumb">ダッシュボード</strong></span>
+      <div class="actions"><button id="refresh" type="button" aria-label="最新情報に更新" title="最新情報に更新">↻</button><button id="theme" type="button" aria-label="表示モード" title="表示モード">◐</button></div>
+    </header>
+    <p class="demo-notice" id="demo-notice" role="status" hidden>架空デモ · 録画や予約はシミュレーションです</p>
+    <main id="content" tabindex="-1"><p class="empty" role="status">同期結果を読み込んでいます…</p></main>
+  </div>
+</body>
+</html>
