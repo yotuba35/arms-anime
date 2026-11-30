@@ -13,3 +13,8 @@
 | GitHub Actions | CIと同等のコンテナビルド・テストをローカルで実行。GitHub側の実行は公開承認後。 |
 
 [PCライト](branding/demo-light.png) · [スマートフォン相当ダーク](branding/demo-dark.png)
+
+
+## 初回公開前の再検証
+
+2026-12-01。テスト用Dockerイメージを再ビルドし、ネットワークを無効にした状態で **80件合格**。インストール済みパッケージのバージョン `0.2.2a0`、ライセンス式 `MIT`、同梱の `LICENSE` を確認した。GitHub Actionsの実行結果は、公開承認後にGitHub側で確認する。

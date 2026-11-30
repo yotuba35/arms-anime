@@ -8,6 +8,8 @@ version = "0.2.2a0"
 description = "ARMs — Anime Recording & Media System"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dynamic = ["dependencies"]
 
 [project.scripts]

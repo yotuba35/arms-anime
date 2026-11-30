@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.2-alpha · 公開候補
+## v0.2.2-alpha · 初回プレリリース
 
 - Anime Recording ManagerをARMsへリブランドし、CLIとライト・ダーク用のブランド素材を追加。
 - 接続先とエンコード設定を環境変数化し、QNAP連携をオプション化。

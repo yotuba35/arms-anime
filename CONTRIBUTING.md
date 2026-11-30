@@ -1,5 +1,7 @@
 # Contributing
 
+サポートと対応はベストエフォートです。
+
 不具合報告ではARMs、EPGStation、Mirakurunのバージョンと架空データでの再現手順を記載してください。録画DB、番組履歴、内部URL、認証情報を添付しないでください。脆弱性の報告は [SECURITY.md](SECURITY.md) を参照してください。
 
 ```sh

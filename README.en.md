@@ -4,9 +4,9 @@
 
 **Less scheduling. More anime.**
 
-ARMs (pronounced “arms”) is a self-hosted anime recording manager for EPGStation and Mirakurun. It compares listings against recording history and shows missing episodes, alternative broadcasts, and the evidence behind duplicate decisions. The first release candidate is v0.2.2-alpha.
+ARMs (pronounced “arms”) is a self-hosted anime recording manager for EPGStation and Mirakurun. It compares listings against recording history and shows missing episodes, alternative broadcasts, and the evidence behind duplicate decisions. **v0.2.2-alpha is a prerelease for evaluation.** Behavior may change. Support is best effort.
 
-## Available in this candidate
+## Available in this alpha
 
 - EPG ingestion, episode identification, channel access policies, duplicate detection, and tuner conflict checks
 - Optional Syoboi Calendar matching with an EPG-only fallback
@@ -70,10 +70,10 @@ docker compose run --rm --no-deps \
   scanner migrate-legacy /tmp/legacy.sqlite
 ```
 
-## Roadmap
+## Roadmap (planned)
 
 - Jellyfin integration
 - Series catalog and known episode totals
 - Poster artwork in the library
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Draft MIT license](LICENSE)
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Release notes](RELEASE-NOTES.md) · [MIT license](LICENSE)

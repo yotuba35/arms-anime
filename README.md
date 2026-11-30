@@ -4,7 +4,7 @@
 
 **好きなアニメが、気づけば揃っている。**
 
-ARMs（アームズ）は、EPGStationとMirakurunを利用するセルフホスト型のアニメ録画管理ツールです。番組表と録画履歴を照合し、未収録話、代替放送枠、重複の判定根拠を表示します。初回公開候補は v0.2.2-alpha です。
+ARMs（アームズ）は、EPGStationとMirakurunを利用するセルフホスト型のアニメ録画管理ツールです。番組表と録画履歴を照合し、未収録話、代替放送枠、重複の判定根拠を表示します。**v0.2.2-alpha は評価用のプレリリースです。** 仕様や動作は変更されることがあります。サポートはベストエフォートです。
 
 ## 実装済み
 
@@ -69,10 +69,10 @@ docker compose run --rm --no-deps \
   scanner migrate-legacy /tmp/legacy.sqlite
 ```
 
-## ロードマップ
+## ロードマップ（未実装）
 
 - Jellyfin連携
 - 作品マスタと総話数管理
 - ポスター付き作品ライブラリ
 
-[貢献ガイド](CONTRIBUTING.md) · [セキュリティ窓口](SECURITY.md) · [変更履歴](CHANGELOG.md) · [ライセンス（MIT案）](LICENSE)
+[貢献ガイド](CONTRIBUTING.md) · [セキュリティ窓口](SECURITY.md) · [変更履歴](CHANGELOG.md) · [リリースノート](RELEASE-NOTES.md) · [MITライセンス](LICENSE)
