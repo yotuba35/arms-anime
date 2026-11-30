@@ -16,6 +16,6 @@ UIには認証機能がなく、実環境では番組履歴を表示する。公
 
 2026-12-01。公開候補の63ファイルと公開対象のGit履歴を再検査した。
 
-- Gitのauthorとcommitterはすべて `ARMs contributors <contributors@example.invalid>`。実在するメールアドレスは記録されていない。
+- 公開するGit履歴のauthorとcommitterはすべて `yotuba35` とGitHub公式のID付きnoreplyアドレス。個人のメールアドレスは含まれない。公開前の履歴でメール表記を統一したため、公開コミットIDは確認済み候補のIDから変わっている。
 - Gitleaks 8.30.0で公開対象のファイルと履歴をそれぞれ検査し、検出は0件だった。内部名・アドレス・録画データ、秘密鍵、画像のテキストメタデータの混入検査にも合格した。
 - pip-audit 2.10.1でテスト依存を含めた22パッケージを再検査し、既知の脆弱性0件だった。GitHub側のSecret scanning、Dependabotの有効化・状態確認は公開承認後に行う。

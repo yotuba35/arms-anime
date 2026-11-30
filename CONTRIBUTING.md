@@ -1,12 +1,12 @@
 # Contributing
 
-サポートと対応はベストエフォートです。
+バグ報告、機能提案、Pull Requestを歓迎します。変更したときは、意図や確認したことを短く添えてもらえると助かります。
 
-不具合報告ではARMs、EPGStation、Mirakurunのバージョンと架空データでの再現手順を記載してください。録画DB、番組履歴、内部URL、認証情報を添付しないでください。脆弱性の報告は [SECURITY.md](SECURITY.md) を参照してください。
+Dockerで開発用のイメージを作り、テストを実行できます。
 
 ```sh
 docker build --target test -t arms-test .
 docker run --rm --network none arms-test
 ```
 
-EPGStationとの通信にはモックを使い、Dry Runから予約を書き込まないことをテストしてください。依存関係と外部素材を追加するときはライセンスと用途を記載してください。
+不具合を報告するときは、バージョンと架空データでの再現手順があると助かります。録画履歴や認証情報の共有は避け、脆弱性の報告には [SECURITY.md](SECURITY.md) を参照してください。

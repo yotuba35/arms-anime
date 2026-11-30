@@ -4,7 +4,17 @@
 
 **Less scheduling. More anime.**
 
-ARMs (pronounced “arms”) is a self-hosted anime recording manager for EPGStation and Mirakurun. It compares listings against recording history and shows missing episodes, alternative broadcasts, and the evidence behind duplicate decisions. **v0.2.2-alpha is a prerelease for evaluation.** Behavior may change. Support is best effort.
+**v0.2.2-alpha is the first alpha prerelease.** Try the fictional demo or start in Dry Run.
+
+## About ARMs
+
+ARMs is a personal hobby project born out of a desire to avoid missing anime episodes and recording duplicates.
+
+I'm building the features I want, at my own pace. If you find it useful for your own recording setup, feel free to give it a try!
+
+Bug reports, feature suggestions, and pull requests are welcome.
+
+Anime Recording & Media System is a self-hosted recording manager for EPGStation and Mirakurun. It compares listings with your recording history and shows missing episodes, alternative broadcasts, and why a recording was marked as a duplicate.
 
 ## Available in this alpha
 
@@ -23,7 +33,9 @@ docker run --rm -p 127.0.0.1:8212:8080 arms:0.2.2-alpha demo --host 0.0.0.0
 
 Open [http://127.0.0.1:8212](http://127.0.0.1:8212). The Japanese UI uses a temporary fictional database and needs no upstream services.
 
-[Desktop light demo](branding/demo-light.png) · [Mobile dark demo](branding/demo-dark.png)
+![ARMs desktop dashboard with fictional data](branding/demo-light.png)
+
+[Mobile dark demo](branding/demo-dark.png)
 
 ## Connect to EPGStation
 
@@ -70,7 +82,9 @@ docker compose run --rm --no-deps \
   scanner migrate-legacy /tmp/legacy.sqlite
 ```
 
-## Roadmap (planned)
+## Ideas for the future
+
+These ideas are still unimplemented and may change as the project evolves.
 
 - Jellyfin integration
 - Series catalog and known episode totals

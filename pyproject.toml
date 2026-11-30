@@ -12,6 +12,10 @@ license = "MIT"
 license-files = ["LICENSE"]
 dynamic = ["dependencies"]
 
+[project.urls]
+Repository = "https://github.com/yotuba35/arms-anime"
+Issues = "https://github.com/yotuba35/arms-anime/issues"
+
 [project.scripts]
 arms = "arms.__main__:main"
 
