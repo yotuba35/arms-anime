@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arms-anime"
-version = "0.2.2a0"
+version = "0.2.3"
 description = "ARMs — Anime Recording & Media System"
 readme = "README.md"
 requires-python = ">=3.11"

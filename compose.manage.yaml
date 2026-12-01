@@ -1,0 +1,29 @@
+name: arms-manager
+services:
+  engine:
+    image: arms:0.2.3-media
+    build:
+      context: .
+      target: media
+    command: [manage, --host, "0.0.0.0"]
+    init: true
+    restart: unless-stopped
+    environment:
+      ARMS_EPG_URL: "${ARMS_EPG_URL:?Set ARMS_EPG_URL}"
+      ARMS_MIRAKURUN_URL: "${ARMS_MIRAKURUN_URL:?Set ARMS_MIRAKURUN_URL}"
+      ARMS_ADMIN_PASSWORD: "${ARMS_ADMIN_PASSWORD:?Set a private management password}"
+      ARMS_ADMIN_ORIGIN: "${ARMS_ADMIN_ORIGIN:-http://127.0.0.1:8212}"
+      ARMS_ADMIN_ALLOW_BOOKING: "${ARMS_ADMIN_ALLOW_BOOKING:-0}"
+      ARMS_ENABLE_AUTO: "${ARMS_ENABLE_AUTO:-0}"
+      ARMS_ADMIN_EPG_URL_OPTIONS: "${ARMS_ADMIN_EPG_URL_OPTIONS:-}"
+      ARMS_ADMIN_MIRAKURUN_URL_OPTIONS: "${ARMS_ADMIN_MIRAKURUN_URL_OPTIONS:-}"
+      ARMS_SCAN_INTERVAL: "${ARMS_SCAN_INTERVAL:-900}"
+      ARMS_CALENDAR_ENABLED: "${ARMS_CALENDAR_ENABLED:-1}"
+    ports:
+      - "127.0.0.1:${ARMS_UI_PORT:-8212}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - managed-data:/data
+volumes:
+  managed-data:

@@ -61,7 +61,7 @@ def inventory(epg_channels, mirakurun_services, programs, tuners, policies):
             "type": chan_type, "physical_channel": epg.get("channel") or mirror.get("channel"),
             "in_epgstation": bool(epg), "in_mirakurun": bool(service), "epg_ready": service.get("epgReady"),
             "in_scope": in_scope, "reception": reception, "subscription": subscription,
-            "excluded": policy.get("excluded", False), "policy": policy,
+            "excluded": policy.get("excluded", False), "viewing": policy.get("viewing", "unknown"), "policy": policy,
             "observed_free": counts[True], "observed_paid": counts[False], "observed_unknown": counts[None],
             "evidence": reason,
         }

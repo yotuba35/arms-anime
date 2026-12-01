@@ -1,10 +1,14 @@
 """Runtime configuration, including fallbacks for locally migrated ARM setups."""
 import os
+from contextvars import ContextVar
 
-VERSION = "0.2.2-alpha"
+VERSION = "0.2.3"
+OVERRIDES = ContextVar("arms_settings", default={})
 
 
 def setting(name, default=None):
+    if name in OVERRIDES.get():
+        return OVERRIDES.get()[name]
     return os.environ.get(f"ARMS_{name}", os.environ.get(f"ARM_{name}", default))
 
 

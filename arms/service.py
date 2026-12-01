@@ -7,12 +7,13 @@ from pathlib import Path
 
 import httpx
 
-from .config import VERSION, recording_root, setting
+from .config import OVERRIDES, VERSION, recording_root, setting
 from .booking import blocked, entries as booking_entries
 from .channels import inventory as channel_inventory
 from .identity import CalendarMatcher, unresolved_reason
 from .inventory import link_recordings, scan_nas
-from .operation import Runtime, site, sync
+from .operation import Runtime, event, site, sync
+from .policy import WorkCatalog, load
 from .planner import assess, enrich_inventory, occupied_slots
 from .results import reconcile
 from .trial import fingerprint, shortlist, slot_for
@@ -41,20 +42,30 @@ def scan_lock(path):
 
 def scan(no_calendar=False, mode="dry-run"):
     path = data_dir()
-    with scan_lock(path), connect(path / "arm.sqlite") as db, httpx.Client(
-        timeout=12, headers={"User-Agent": f"ARMs/{VERSION}"},
-    ) as client:
-        result = collect(db, client, no_calendar, Runtime(path, mode))
+    with scan_lock(path), connect(path / "arm.sqlite") as db:
+        return scan_engine(path, db, mode, no_calendar=no_calendar)
+
+
+def scan_engine(path, db, mode, no_calendar=False, selected=()):
+    revision, policy = load(db)
+    overrides = OVERRIDES.set(policy["settings"])
+    try:
+        with httpx.Client(timeout=12, trust_env=False, headers={"User-Agent": f"ARMs/{VERSION}"}) as client:
+            runtime = Runtime(path, mode)
+            runtime.selected = selected
+            runtime.policy_revision = revision
+            result = collect(db, client, no_calendar, runtime, policy)
         replica_root = setting("PUBLISH_REPLICA")
         if replica_root:
             from .replica import refresh
-            from .operation import event
 
             replica = Path(replica_root).resolve()
             replica.mkdir(mode=0o700, parents=True, exist_ok=True)
             if not refresh(path.resolve(), replica):
                 event("replica_refresh_failed", run_id=result["run_id"])
         return result
+    finally:
+        OVERRIDES.reset(overrides)
 
 
 def change_channel(channel_id, changes, reason):
@@ -77,7 +88,7 @@ def change_channel(channel_id, changes, reason):
         return {"channel_id": channel_id, "policy": policy, "backup": str(backup)}
 
 
-def collect(db, client, no_calendar=False, runtime=None):
+def collect(db, client, no_calendar=False, runtime=None, policy=None):
     retries = 2 if runtime else 0
     epg = Epg(client, setting("EPG_URL", DEFAULT_EPG), retries)
     mirakurun = Epg(client, setting("MIRAKURUN_URL", DEFAULT_MIRAKURUN), retries)
@@ -121,6 +132,8 @@ def collect(db, client, no_calendar=False, runtime=None):
         warnings.append("EPG returned no broadcasts")
     source_data = calendar.collect(*period) if period and not no_calendar else ([], [], {})
     matcher = CalendarMatcher(*source_data)
+    if policy is not None:
+        matcher = WorkCatalog(matcher, policy)
     inventory = list(records.values())
     enrich_inventory(inventory, assets, matcher, channels)
     now = datetime.now(JST)
@@ -200,7 +213,7 @@ def collect(db, client, no_calendar=False, runtime=None):
         "calendar": {"disabled": no_calendar, **calendar.sources}, "warnings": warnings,
     }
     if runtime:
-        report.update(version=VERSION, storage=storage, encode_profile=trial.get("profile"), trial_plan=trial, trial_fingerprint=fingerprint(trial),
+        report.update(version=VERSION, policy_revision=getattr(runtime, "policy_revision", 0), storage=storage, encode_profile=trial.get("profile"), trial_plan=trial, trial_fingerprint=fingerprint(trial),
                       booking=sync(db, epg, mirakurun, runtime, decisions, programs, channels, epg_version))
         report["owned_states"] = dict(Counter(row["state"] for row in booking_entries(db)))
     return {"run_id": publish(db, report, decisions, inventory, assets, channel_status.values()), **report}

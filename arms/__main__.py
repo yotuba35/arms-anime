@@ -40,6 +40,7 @@ def arguments():
     channel.add_argument("--exclude", choices=("yes", "no"))
     channel.add_argument("--reason", required=True)
     for command, help_text in (("serve", "Show the read-only recording dashboard"),
+                               ("manage", "Run the authenticated recorder management engine"),
                                ("demo", "Show the dashboard with temporary fictional data")):
         web = sub.add_parser(command, help=help_text)
         web.add_argument("--host", default="127.0.0.1")
@@ -102,10 +103,16 @@ def main():
             if not changes or not args.reason.strip():
                 parser.error("set-channel requires at least one setting and a reason")
             print(encode(change_channel(args.id, changes, args.reason.strip())))
-        elif args.command in {"serve", "demo"}:
+        elif args.command in {"serve", "manage", "demo"}:
             import uvicorn
 
-            if args.command == "serve":
+            if args.command == "manage":
+                from .admin_api import engine_lifespan
+                from .api import app
+
+                app.router.lifespan_context = engine_lifespan
+                uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False)
+            elif args.command == "serve":
                 uvicorn.run("arms.api:app", host=args.host, port=args.port, proxy_headers=False)
             else:
                 from .demo import seed

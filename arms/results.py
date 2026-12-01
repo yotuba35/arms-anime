@@ -29,6 +29,8 @@ def worker_states(root, relevant):
             if request.get("size") != asset["size"] or mtime is not None and request.get("mtime") != mtime // 10**9:
                 continue
             status = read_metadata(job / "status.json")
+            if not status and (job / "cancel").is_file():
+                status = {"state": "cancelled"}
             result = read_metadata(job / "result.json") if status.get("state") == "done" else {}
             if source in states:
                 states[source] = {"state": "ambiguous"}
@@ -71,8 +73,8 @@ def reconcile(db, reserves, records, assets, root, storage, now, site=None):
     linked_assets = {}
     for asset in assets:
         parts = Path(asset["path"]).parts
-        if len(parts) > 2 and parts[0] == "ARMs":
-            linked_assets.setdefault(parts[1], []).append(asset)
+        if len(parts) > 2 and parts[0] in {"ARM", "ARMs"}:
+            linked_assets.setdefault("/".join(parts[:2]), []).append(asset)
     jobs = worker_states(root, {asset["path"]: asset for asset in assets if asset["media_kind"] == "recording_ts"
                                 and asset["path"].startswith(("ARM/", "ARMs/"))}) if (
                                     root is not None and "free_bytes" in storage and setting("QNAP_ENABLED") == "1"
@@ -94,7 +96,7 @@ def reconcile(db, reserves, records, assets, root, storage, now, site=None):
             changed_time = entry["start_ms"] != reserve["startAt"] or entry["end_ms"] != reserve["endAt"]
             save(db, entry, now, reason="broadcast_time_changed" if changed_time else "reservation_reconciled",
                  reserve_id=reserve["id"], start_ms=reserve["startAt"], end_ms=reserve["endAt"])
-        own_assets = linked_assets.get(entry["token"], [])
+        own_assets = linked_assets.get(entry["directory"], [])
         record = record_for(entry, records, own_assets)
         if record:
             drop = record.get("dropLogFile") or record.get("dropLog") or {}
@@ -146,35 +148,47 @@ def check_record(db, entry, record, assets, jobs, root, storage, now):
     if any(drop.get(k, 0) for k in ("dropCnt", "errorCnt", "scramblingCnt")):
         save(db, entry, now, "failed", "recording_error_counters")
         return
-    if not ts:
+    needs_ts = entry.get("retain_ts", True) or not entry.get("encode_profile")
+    if not ts and needs_ts:
         save(db, entry, now, "review", "original_file_unverified")
         return
+    durations = (entry["end_ms"] - entry["start_ms"]) / 1000
+    ts_fingerprint = [ts["path"], ts["size"], ts.get("inode"), ts.get("mtime_ns")] if ts else None
+    if ts and entry.get("ts_probe_fingerprint") != ts_fingerprint:
+        verified = probe_media(root, ts, durations, "mpegts")
+        details = media_details(root, ts) if verified else None
+        fields = {"ts_probe_fingerprint": ts_fingerprint} if verified else {}
+        save(db, entry, now, reason="original_ts_checked", ts_integrity_verified=verified,
+             media_details=(entry.get("media_details") or {}) | {"ts": details}, **fields)
     worker_state = (job or {}).get("state")
     if record.get("isEncoding") or worker_state in {"queued", "running", "encoding", "waiting", "working"}:
         save(db, entry, now, "encoding", "encode_activity_observed")
         return
     only_ts = "encode_profile" in entry and entry["encode_profile"] is None
     if not mp4 and not only_ts:
-        if worker_state == "failed":
+        if worker_state == "cancelled":
+            save(db, entry, now, "review", "qnap_encode_cancelled")
+        elif worker_state == "failed":
             save(db, entry, now, "failed", "qnap_encode_failed")
         elif now > entry["end_ms"] + ENCODE_GRACE or entry["state"] == "completed":
             save(db, entry, now, "review", "encoded_file_unverified")
         else:
             save(db, entry, now, "recorded", "ts_linked_waiting_for_encoding")
         return
-    durations = (entry["end_ms"] - entry["start_ms"]) / 1000
-    media = {"ts": (ts, "mpegts")}
+    media = {"ts": (ts, "mpegts")} if needs_ts else {}
     if not only_ts:
         media["mp4"] = (mp4, "mp4")
     fingerprint = [[asset["path"], asset["size"], asset.get("inode"), asset.get("mtime_ns")]
                    for asset, _ in media.values()]
     if entry.get("media_fingerprint") == fingerprint or (
-        all(probe_media(root, asset, durations, form) for asset, form in media.values())
+        all(entry.get("ts_integrity_verified", False) if kind == "ts" else probe_media(root, asset, durations, form)
+            for kind, (asset, form) in media.items())
     ):
         details = entry.get("media_details") if entry.get("media_fingerprint") == fingerprint else {
-            kind: media_details(root, asset) for kind, (asset, _) in media.items()
+            kind: (entry.get("media_details") or {}).get("ts") if kind == "ts" else media_details(root, asset)
+            for kind, (asset, _) in media.items()
         }
-        save(db, entry, now, "completed", "ts_size_duration_streams_verified" if only_ts else "ts_and_encoded_mp4_size_duration_streams_verified",
+        save(db, entry, now, "completed", "ts_size_duration_streams_verified" if only_ts else "ts_and_encoded_mp4_size_duration_streams_verified" if needs_ts else "encoded_mp4_size_duration_streams_verified",
              media_fingerprint=fingerprint, media_details=details, integrity_verified=True)
     else:
         save(db, entry, now, "review", "ts_integrity_not_verified" if only_ts else "encoded_integrity_not_verified", integrity_verified=False)

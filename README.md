@@ -4,7 +4,7 @@
 
 **好きなアニメが、気づけば揃っている。**
 
-**v0.2.2-alpha は初回のAlpha版です。** まずは架空データのデモやDry Runでお試しください。
+**v0.2.3 の管理機能は、別の検証環境から試せます。** まずは架空データのデモやDry Runでお試しください。
 
 ## ARMsについて
 
@@ -27,8 +27,8 @@ Anime Recording & Media Systemは、EPGStationとMirakurunを使うセルフホ�
 ## デモ
 
 ```sh
-docker build -t arms:0.2.2-alpha .
-docker run --rm -p 127.0.0.1:8212:8080 arms:0.2.2-alpha demo --host 0.0.0.0
+docker build -t arms:0.2.3 .
+docker run --rm -p 127.0.0.1:8212:8080 arms:0.2.3 demo --host 0.0.0.0
 ```
 
 [http://127.0.0.1:8212](http://127.0.0.1:8212) を開きます。デモは架空データだけを一時DBに保存し、外部サービスに接続しません。
@@ -81,12 +81,22 @@ docker compose run --rm --no-deps \
   scanner migrate-legacy /tmp/legacy.sqlite
 ```
 
+## Webから録画を管理する
+
+管理画面は管理者認証付きの録画エンジンで利用できます。既定のComposeは引き続き読み取り専用です。管理版を別のプロジェクトとして起動するには、EPGの接続先を設定し、公開しないローカル設定に16文字以上の `ARMS_ADMIN_PASSWORD` を追加します。
+
+```sh
+docker compose -f compose.manage.yaml up --build -d
+```
+
+[管理画面](http://127.0.0.1:8212/manage)で、放送波・チャンネル、作品・話数の対象設定、識別修正、候補と結果の確認、手動同期を操作できます。エンジンの既定はDry Runです。手動予約は `ARMS_ADMIN_ALLOW_BOOKING=1`、Autoはさらに `ARMS_ENABLE_AUTO=1` をホスト側で設定したときに利用できます。両方の録画エンジンが同時に予約する構成は避けてください。[管理版と移行の手順](MIGRATION.md)
+
 ## 今後やってみたいこと
 
 未実装の構想です。内容や優先順位は変わることがあります。
 
 - Jellyfin連携
-- 作品マスタと総話数管理
+- 作品マスタの総話数管理と外部の作品情報
 - ポスター付き作品ライブラリ
 
-[貢献ガイド](CONTRIBUTING.md) · [セキュリティ窓口](SECURITY.md) · [変更履歴](CHANGELOG.md) · [リリースノート](RELEASE-NOTES.md) · [MITライセンス](LICENSE)
+[貢献ガイド](CONTRIBUTING.md) · [セキュリティ窓口](SECURITY.md) · [変更履歴](CHANGELOG.md) · [初回リリースノート](RELEASE-NOTES.md) · [MITライセンス](LICENSE)

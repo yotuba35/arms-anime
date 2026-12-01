@@ -1,0 +1,65 @@
+"""Persistent operator policy applied to each engine scan."""
+import json
+from datetime import datetime
+from dataclasses import replace
+
+from .identity import canonical_number, key, normalize, work_id
+
+DEFAULT = {"settings": {}, "works": {}, "aliases": {}, "episodes": {}, "programs": {}, "titles": {}}
+
+
+def load(db):
+    row = db.execute("SELECT revision, payload FROM admin_config WHERE id=1").fetchone()
+    return (row[0], DEFAULT | json.loads(row[1])) if row else (0, DEFAULT.copy())
+
+
+class WorkCatalog:
+    def __init__(self, calendar, policy):
+        self.calendar = calendar
+        self.policy = policy
+
+    def match(self, *args):
+        return self.calendar.match(*args)
+
+    def correct(self, program, identity):
+        pid = program.get("programId", program.get("id"))
+        original = work_id(identity)
+        raw = key(program.get("name"))
+        correction = self.policy["titles"].get(raw, {}) | self.policy["programs"].get(str(pid), {})
+        target = correction.get("work_id", self.policy["aliases"].get(original, original))
+        master = self.policy["works"].get(target, {})
+        if not correction and target == original and not master.get("title"):
+            return identity
+        title = correction.get("title") or master.get("title") or identity.title
+        episode = correction.get("episode")
+        result = replace(identity, title=title, normalized_title=key(title), master_id=target,
+                         season=correction.get("season", identity.season),
+                         subtitle=correction.get("subtitle", identity.subtitle))
+        if episode is not None:
+            number = canonical_number(episode)
+            result = replace(result, episode=number, episodes=(number,) if number else (),
+                             episode_source="operator", bundled=False, bundle_subtitles=(),
+                             episode_conflict=False, confidence="high" if number else "low")
+        return result
+
+
+def decision(policy, program, identity, channel):
+    settings = policy["settings"]
+    if settings.get("CHANNEL_TYPES") and channel not in settings["CHANNEL_TYPES"]:
+        return "broadcast_type_excluded"
+    work = work_id(identity)
+    episode = episode_key(work, identity.season, identity.episode)
+    included = policy["episodes"].get(episode, policy["works"].get(work, {}).get("included", True))
+    if not included:
+        return "operator_scope_excluded"
+    if settings.get("UNKNOWN_EPISODES") == "review" and not identity.episode:
+        return "episode_number_review"
+    if settings.get("NEW_ONLY") and identity.year.isdigit() and int(identity.year) < datetime.now().year:
+        return "older_work_excluded"
+    if settings.get("RERUNS") == "exclude" and ("[再]" in normalize(program.get("name")) or program.get("isRepeat") is True):
+        return "rerun_excluded"
+    return None
+
+
+def episode_key(work, season, episode):
+    return json.dumps([work, season, episode], ensure_ascii=False, separators=(",", ":"))

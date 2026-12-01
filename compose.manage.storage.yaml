@@ -1,0 +1,17 @@
+services:
+  engine:
+    environment:
+      ARMS_NAS: /recordings
+      ARMS_NAS_EXPORT: "${ARMS_NAS_EXPORT:?Set ARMS_NAS_EXPORT}"
+      ARMS_QNAP_ENABLED: "${ARMS_QNAP_ENABLED:-0}"
+      ARMS_ENCODE_PROFILE: "${ARMS_ENCODE_PROFILE:-}"
+      ARMS_QNAP_QUEUE_PROFILE: "${ARMS_QNAP_QUEUE_PROFILE:-h265-hq}"
+      ARMS_RECORDING_ROOT: "${ARMS_RECORDING_ROOT:-recorded}"
+      ARMS_MIN_FREE_GIB: "${ARMS_MIN_FREE_GIB:-20}"
+    volumes:
+      - type: bind
+        source: "${ARMS_STORAGE_PATH:?Set ARMS_STORAGE_PATH}"
+        target: /recordings
+        read_only: true
+        bind:
+          create_host_path: false

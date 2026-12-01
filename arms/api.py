@@ -2,13 +2,16 @@
 import sqlite3
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import VERSION, setting
+from .admin_api import router as admin_router
+from .config import OVERRIDES, VERSION, setting
 from .service import data_dir
-from .store import latest, latest_channels
+from .store import connect, latest, latest_channels
+from .policy import load
 
 from .webdata import VIEWS, report_context
 
@@ -52,11 +55,26 @@ def home():
 
 
 @app.get("/ui/api/{view}", include_in_schema=False)
-def ui_data(view: str):
+def ui_data(view: str, request: Request):
     if view not in VIEWS:
         raise HTTPException(404, "画面が見つかりません")
     try:
-        payload = report_context(data_dir(), view)
+        management = getattr(request.app.state, "management", None)
+        if management:
+            with connect(data_dir() / "arm.sqlite", readonly=True) as db:
+                _, policy = load(db)
+            overrides = OVERRIDES.set(policy["settings"])
+            try:
+                payload = report_context(data_dir(), view)
+                if payload and view in {"dashboard", "system"}:
+                    payload["mode"] = setting("MODE", "dry-run").replace("-", "_")
+                    if view == "system":
+                        payload["settings"]["auto"] = (payload["mode"] == "auto"
+                                                       and setting("ENABLE_AUTO") == "1" and not payload["stopped"])
+            finally:
+                OVERRIDES.reset(overrides)
+        else:
+            payload = report_context(data_dir(), view)
     except sqlite3.OperationalError:
         raise HTTPException(503, "ARMs のデータを読み取れません") from None
     if payload is None:
@@ -70,3 +88,19 @@ def trial_report():
     if not path.is_file():
         raise HTTPException(404, "試験の最終レポートは準備中です")
     return FileResponse(path, media_type="text/plain; charset=utf-8", headers=UI_HEADERS)
+
+
+@app.get("/manage", include_in_schema=False)
+def management_page(request: Request):
+    if not getattr(request.app.state, "management", None):
+        raise HTTPException(404)
+    return FileResponse(WEB / "manage.html", headers=UI_HEADERS)
+
+
+app.include_router(admin_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    details = [{"loc": problem["loc"], "type": problem["type"]} for problem in exc.errors()]
+    return JSONResponse({"detail": details}, status_code=422, headers={"Cache-Control": "no-store"})

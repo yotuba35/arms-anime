@@ -82,6 +82,10 @@ def site(epg):
 
 
 def options_for(db, runtime, epg, rows, programs):
+    if runtime.mode == "manual":
+        if setting("ADMIN_ALLOW_BOOKING") != "1":
+            return [], "manual_disabled"
+        return [[slot] for slot in runtime.selected], None
     if runtime.mode == "trial":
         approval = get_approval(db)
         if not approval or approval["plan"].get("site") != site(epg):
@@ -99,7 +103,8 @@ def options_for(db, runtime, epg, rows, programs):
             continue
         slot = slot_for(row, programs[row["program_id"]])
         identity = slot["identity"]
-        if identity["confidence"] in {"medium", "high"} and identity["episode"] and not identity["bundled"]:
+        if not identity["bundled"] and (identity["confidence"] in {"medium", "high"}
+                                       or setting("UNKNOWN_EPISODES") == "allow"):
             groups.setdefault(row["episode_group"], []).append(slot)
     return sorted(groups.values(), key=lambda group: (len(group), group[0]["start_ms"])), None
 
@@ -179,8 +184,9 @@ def sync(db, epg, mirakurun, runtime, rows, programs, channels, version):
             current = slot["identity"]
             identity_changed = (any(was[field] != current[field] for field in ("episode", "season", "variant", "tid", "year"))
                                 or key(was["subtitle"]) != key(current["subtitle"]))
-            if (runtime.mode == "trial" and (not trial_allowed(slot) or identity_changed
-                    or any(slot[k] != approved[k] for k in ("channel_id", "start_ms", "end_ms", "name")))):
+            if (runtime.mode in {"trial", "manual"} and ((runtime.mode == "trial" and not trial_allowed(slot)) or identity_changed
+                    or any(slot[k] != approved[k] for k in ("channel_id", "start_ms", "end_ms", "name"))
+                    or slot["identity"].get("master_id", "") != approved["identity"].get("master_id", ""))):
                 result["skipped"][pid] = "changed_since_approval"
                 continue
             if source["access"]["eligibility"] != "eligible" or blocked(slot, attempts):

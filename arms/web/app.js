@@ -12,7 +12,7 @@ const labels = {reserved:'予約済み',recording:'録画中',recorded:'録画�
   collected:'収録済み',failed:'録画失敗',waiting_rerun:'再放送待ち',review:'確認待ち',uncertain:'予約結果未確認',
   cancel_uncertain:'取消結果未確認',rejected:'予約拒否',cancelled:'取消済み',submitting:'予約送信中',
   alternative:'代替枠',missing:'未収録',unknown:'不明',available:'受信可',unavailable:'受信不可',
-  dry_run:'Dry Run',trial:'Trial',auto:'Auto',monitoring:'監視稼働中',finished:'試験終了',
+  dry_run:'Dry Run',manual:'手動予約',trial:'Trial',auto:'Auto',monitoring:'監視稼働中',finished:'試験終了',
   stale:'監視情報が古い',snapshot:'同期結果あり',high:'高',medium:'中',low:'低'};
 const reasons = {
   calendar_station_time_title:'しょぼいカレンダーの局・時刻・作品名が一致',
@@ -315,3 +315,7 @@ document.querySelector('#refresh').addEventListener('click',()=>navigate());
 window.addEventListener('hashchange',()=>navigate(true));
 window.setInterval(()=>{if(!document.hidden&&current==='dashboard')navigate();},60000);
 navigate();
+
+fetch('/admin/session', {cache:'no-store'}).then(response => {
+  if (response.ok) document.querySelector('#manage-link').hidden = false;
+}).catch(() => {});

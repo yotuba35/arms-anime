@@ -4,7 +4,7 @@
 
 **Less scheduling. More anime.**
 
-**v0.2.2-alpha is the first alpha prerelease.** Try the fictional demo or start in Dry Run.
+**You can try the new v0.2.3 management UI in a separate test installation.** Try the fictional demo or start in Dry Run.
 
 ## About ARMs
 
@@ -27,8 +27,8 @@ Anime Recording & Media System is a self-hosted recording manager for EPGStation
 ## Try the fictional demo
 
 ```sh
-docker build -t arms:0.2.2-alpha .
-docker run --rm -p 127.0.0.1:8212:8080 arms:0.2.2-alpha demo --host 0.0.0.0
+docker build -t arms:0.2.3 .
+docker run --rm -p 127.0.0.1:8212:8080 arms:0.2.3 demo --host 0.0.0.0
 ```
 
 Open [http://127.0.0.1:8212](http://127.0.0.1:8212). The Japanese UI uses a temporary fictional database and needs no upstream services.
@@ -82,12 +82,22 @@ docker compose run --rm --no-deps \
   scanner migrate-legacy /tmp/legacy.sqlite
 ```
 
+## Manage recordings in the browser
+
+The management UI runs alongside the recording engine and requires an administrator password. The default Compose setup is still read-only. To run management in a separate Compose project, configure the EPG endpoints and put an `ARMS_ADMIN_PASSWORD` of at least 16 characters in your private local configuration.
+
+```sh
+docker compose -f compose.manage.yaml up --build -d
+```
+
+Open the [management UI](http://127.0.0.1:8212/manage) to configure channel and episode scope, correct matches, review recording candidates and results, and sync EPG data on demand. Dry Run is the default. Manual booking requires `ARMS_ADMIN_ALLOW_BOOKING=1` on the host. Auto additionally requires `ARMS_ENABLE_AUTO=1`. Use a single engine for live reservations. [Management and migration guide](MIGRATION.md)
+
 ## Ideas for the future
 
 These ideas are still unimplemented and may change as the project evolves.
 
 - Jellyfin integration
-- Series catalog and known episode totals
+- Known episode totals and external series metadata
 - Poster artwork in the library
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Release notes](RELEASE-NOTES.md) · [MIT license](LICENSE)
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [First release notes](RELEASE-NOTES.md) · [MIT license](LICENSE)

@@ -222,7 +222,7 @@ def build_view(view, report, attempts, approval, transitions, broadcasts, record
     if view == "system":
         return meta | {"channels": channels, "warnings": report.get("warnings", []), "calendar": report.get("calendar", {}),
                        "settings": {"ui": VERSION, "worker": report.get("version"), "encode": report.get("encode_profile", encode_profile()),
-                                    "retain_ts": True, "trial_limit": 5, "auto": report.get("mode") == "auto", "min_free": meta["storage"].get("minimum_free_bytes")},
+                                    "retain_ts": setting("RETAIN_TS", True), "trial_limit": 5, "auto": report.get("mode") == "auto", "min_free": meta["storage"].get("minimum_free_bytes")},
                        "events": [event_view(r) for r in transitions[-30:][::-1]]}
     trial = []
     for item in (approval or {}).get("plan", {}).get("episodes", []):
@@ -247,7 +247,7 @@ def library(broadcasts, attempts, recordings, year):
         title = identity.get("title")
         if not title or row.get("classification") == "unknown":
             continue
-        work_id = row.get("work_id") or (f"syoboi:{identity['tid']}" if identity.get("tid") else f"epg:{identity.get('normalized_title') or key(title)}")
+        work_id = row.get("work_id") or identity.get("master_id") or (f"syoboi:{identity['tid']}" if identity.get("tid") else f"epg:{identity.get('normalized_title') or key(title)}")
         work = works.setdefault(work_id, {"title": title, "year": identity.get("year") or None, "seasons": {}})
         season = str(identity.get("season") or "unknown")
         episodes = work["seasons"].setdefault(season, {})

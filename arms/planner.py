@@ -106,6 +106,9 @@ def occupied_slots(records, reserves):
 
 
 def assess(programs, records, assets, reserves, calendar, channels, tuners, now, channel_status=None):
+    from .policy import decision as operator_decision
+
+    policy = getattr(calendar, "policy", None)
     rows, future_anime = [], []
     schedules = {row["id"]: row for row in programs}
     active = occupied_slots(records, reserves)
@@ -137,6 +140,10 @@ def assess(programs, records, assets, reserves, calendar, channels, tuners, now,
             continue
         if program["startAt"] <= now:
             assessment["decision"] = "started_or_past"
+            continue
+        if policy and (reason := operator_decision(policy, program, identity, channel["channelType"])):
+            assessment["decision"] = "operator_review" if reason == "episode_number_review" else "operator_excluded"
+            evidence.append(reason)
             continue
         future_anime.append((program, identity, assessment))
         if assessment.get("access", {}).get("evidence", [None])[-1] == "subscription_unconfirmed":

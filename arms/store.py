@@ -5,6 +5,13 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS admin_config (
+    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS admin_audit (
+    id INTEGER PRIMARY KEY, created TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS calendar_cache (
     key TEXT PRIMARY KEY, fetched REAL NOT NULL, items TEXT NOT NULL
 );
@@ -111,6 +118,7 @@ def copy_database(source, target):
         try:
             with closing(sqlite3.connect(target)) as dst:
                 src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")
                 if dst.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                     raise ValueError("SQLite integrity check failed")
         except BaseException:

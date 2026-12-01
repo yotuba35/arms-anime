@@ -37,7 +37,7 @@ VARIANTS = {
     "subtitled": r"字幕版|字幕スーパー",
 }
 MULTI = re.compile(r"(?:#|第)\s*\d+(?:\.\d+)?(?:話)?\s*(?:[~〜～～\-・&,、/]|と)\s*(?:#|第)?\s*\d|一挙|連続放送|(?:#\s*\d+.*){2}")
-INFO = re.compile(r"アニメ(?:情報|紹介)番組|声優バラエティ|^劇場版公開記念", re.I)
+INFO = re.compile(r"アニメ(?:情報|紹介)番組|声優バラエティ|^劇場版公開記念|番宣|放送直前(?:特番|SP)", re.I)
 ANIME_WORD = re.compile(r"^(?:TV)?アニメ(?:\s|[「『])|^劇場版アニメ|^アニメ映画|テレビアニメ|劇場(?:版)?アニメ|長編アニメ|アニメーション映画|アニメ作品")
 @lru_cache(maxsize=4)
 def station_ids(raw):
@@ -80,6 +80,7 @@ class Identity:
     episode_conflict: bool = False
     synopsis_hash: str = ""
     bundle_subtitles: tuple = ()
+    master_id: str = ""
 
 
 
@@ -188,6 +189,7 @@ def parse(name, description="", extended=""):
     text = re.sub(r"^(?:再放送[ :]+|[【〔](?:再放送|新番組|最終回)[】〕]\s*)|\s+AnichU$", "", text, flags=re.I)
     if text.startswith(("「", "『")) and (quoted := QUOTED.match(text)):
         text = number(quoted) + " " + text[quoted.end():]
+    text = re.sub(r"[【\[]\s*(?:ANIMAZING!+|ノイタミナ|アニメイズム|アニメギルド|アニメA|NUMAnimation)\s*[】\]]", " ", text, flags=re.I).strip()
     variant_text = text + (" 吹替" if "[吹]" in raw else "")
     markers = [key(m.group()) for pattern in VARIANTS.values()
                for m in re.finditer(pattern, variant_text, re.I)]
@@ -320,6 +322,10 @@ def identify(program, station, calendar):
         broadcast, title = matched
         category = title.get("Cat", "")
         identity.tid = title["TID"]
+        official = normalize(title.get("Title"))
+        if official:
+            identity.title = official
+            identity.normalized_title = season_info(official)[1]
         identity.year = identity.year or title.get("FirstYear", "")
         identity.season = identity.season or season_info(normalize(title.get("Title")))[0]
         count = canonical_number(broadcast.get("Count"))
@@ -364,10 +370,16 @@ def identify(program, station, calendar):
         identity.confidence = "high"
     elif identity.episode and identity.subtitle:
         identity.confidence = "medium"
+    if hasattr(calendar, "correct"):
+        identity = calendar.correct(program, identity)
+        if identity.master_id:
+            evidence.append("operator_work_master")
     return identity, "anime" if anime else "unknown" if 15 in genres or film_candidate else "other", evidence
 
 
 def work_id(identity):
+    if identity.master_id:
+        return identity.master_id
     return f"syoboi:{identity.tid}" if identity.tid else f"epg:{identity.normalized_title}"
 
 
@@ -383,6 +395,8 @@ def same_episode(a, b, length_a, length_b):
         return False
     if a.bundled and (not a.bundle_subtitles or dict(a.bundle_subtitles) != dict(b.bundle_subtitles)):
         return False
+    if a.master_id or b.master_id:
+        return work_id(a) == work_id(b)
     if a.tid and b.tid:
         return a.tid == b.tid
     if a.normalized_title != b.normalized_title:

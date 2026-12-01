@@ -76,7 +76,7 @@ def media_details(root, asset):
         info = output["format"]
         return {"formats": info["format_name"].split(","), "bytes": int(info["size"]),
                 "seconds": float(info["duration"]),
-                "streams": sorted({stream["codec_type"] for stream in output["streams"]})}
+                "streams": sorted({kind for stream in output["streams"] if (kind := stream.get("codec_type"))})}
     except (KeyError, ValueError, TypeError):
         return None
 

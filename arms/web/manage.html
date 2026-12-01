@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>録画設定 · ARMs</title>
+  <link rel="icon" type="image/svg+xml" href="/ui/assets/favicon.svg">
+  <link rel="stylesheet" href="/ui/assets/style.css">
+  <link rel="stylesheet" href="/ui/assets/manage.css">
+  <script src="/ui/assets/manage.js" defer></script>
+</head>
+<body>
+  <div class="manage-shell">
+    <header class="manage-header">
+      <a class="brand-mark" href="/" aria-label="ARMs ダッシュボード"></a>
+      <a href="/">録画状況へ</a>
+      <button id="logout" class="control" type="button" hidden>ログアウト</button>
+    </header>
+    <main>
+      <h1>録画設定</h1>
+      <p id="manage-message" role="status" aria-live="polite"></p>
+      <nav id="manage-tabs" class="manage-tabs" aria-label="録画設定" hidden>
+        <button type="button" data-tab="monitor">運用</button>
+        <button type="button" data-tab="recordings">録画候補・結果</button>
+        <button type="button" data-tab="library">作品・話数</button>
+        <button type="button" data-tab="channels">チャンネル</button>
+        <button type="button" data-tab="settings">設定</button>
+      </nav>
+      <section id="manage-content" aria-label="設定内容"></section>
+    </main>
+  </div>
+</body>
+</html>
