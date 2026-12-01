@@ -15,6 +15,7 @@ from .booking import entries, update_entry
 from .config import OVERRIDES, setting
 from .identity import canonical_number, key
 from .operation import Runtime, cancel_future, stop, utc_ms
+from .recording_state import axes, retry_allowed
 from .policy import episode_key, load
 from .service import DEFAULT_EPG, DEFAULT_MIRAKURUN, scan_engine, scan_lock
 from .sources import Epg, JST, SourceError
@@ -54,7 +55,7 @@ class Settings(Input):
 
 class Command(Input):
     operation: Literal["dry-run", "sync", "mode", "start", "stop", "settings", "channels",
-                       "work", "episode", "correct", "merge", "split", "approve", "cancel", "retry"]
+                       "work", "episode", "correct", "merge", "split", "approve", "cancel", "retry", "mark-deleted"]
     revision: int = Field(ge=0)
     run: int | None = Field(default=None, gt=0)
     ids: ProgramIDs | None = None
@@ -161,7 +162,7 @@ class Engine:
                                and row["decision"] != "started_or_past"],
                 "works": policy["works"], "aliases": policy["aliases"], "episodes": policy["episodes"],
                 "bookings": [{field: row.get(field) for field in
-                              ("program_id", "reserve_id", "name", "state", "integrity_verified", "ts_integrity_verified", "ts_bytes", "mp4_bytes", "qnap_worker")}
+                              ("program_id", "reserve_id", "name", "state", "integrity_verified", "ts_integrity_verified", "ts_bytes", "mp4_bytes", "qnap_worker")} | {"recording_state": axes(row)[0], "encoding_state": axes(row)[1]}
                              for row in records],
                 "job": job, "audit": events}
 
@@ -305,12 +306,17 @@ class Engine:
                 db.execute("INSERT INTO channel_policy VALUES (?,?) ON CONFLICT(channel_id) DO UPDATE SET settings=excluded.settings",
                            (cid, encode(row)))
             return
-        if action == "retry":
+        if action in {"retry", "mark-deleted"}:
             require(cmd.ids and len(cmd.ids) == 1, "録画結果を1件選択してください")
             entry = next((row for row in reversed(entries(db)) if row.get("reserve_id") == cmd.ids[0]), None)
-            require(entry and entry["state"] in {"review", "failed", "waiting_rerun"} and not entry.get("integrity_verified"),
-                    "再収集を指定できる確認待ちまたは失敗の予約がありません")
-            update_entry(db, entry, utc_ms(), "failed", "operator_requested_recollection")
+            if action == "mark-deleted":
+                require(entry and axes(entry)[0] == "review" and entry.get("recorded_id")
+                        and not entry.get("ts_bytes") and not entry.get("mp4_bytes"),
+                        "意図的削除として記録できる対象がありません")
+                update_entry(db, entry, utc_ms(), "review", "operator_marked_deleted", recording_state="deleted")
+            else:
+                require(entry and retry_allowed(entry), "録画品質に問題のある結果だけ再収集できます")
+                update_entry(db, entry, utc_ms(), "failed", "operator_requested_recollection")
             return
         self.edit_catalog(db, policy, cmd)
 

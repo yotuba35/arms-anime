@@ -10,6 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .config import VERSION, encode_profile, setting
+from .recording_state import axes
 from .booking import entries, events
 from .identity import key
 from .operation import get_approval
@@ -148,7 +149,9 @@ def from_attempt(row, base):
     for field in ("start", "end"):
         if row.get(f"{field}_ms"):
             data[f"{field}_at"] = jst(row[f"{field}_ms"]).isoformat()
-    return data | {"link": epg_link(base, row.get("program_id"), row.get("recorded_id"))}
+    recording, encoding = axes(row)
+    return data | {"recording_state": recording, "encoding_state": encoding,
+                   "link": epg_link(base, row.get("program_id"), row.get("recorded_id"))}
 
 
 def from_recording(row, base, station_names):
@@ -180,7 +183,7 @@ def build_view(view, report, attempts, approval, transitions, broadcasts, record
         owned_record_ids = {r.get("recorded_id") for r in attempts}
         active.extend(from_recording(r, base, station_names) for r in recordings if r["present"] and r.get("status") in {"recording", "encoding"}
                       and r.get("id") not in owned_record_ids)
-        owned = [row for row in attempts if row["state"] == "completed"]
+        owned = [row for row in attempts if axes(row)[0] == "success"]
         held = library([], owned, recordings, now.year)
         completed_keys = {(r.get("identity", {}).get("tid") or r.get("identity", {}).get("normalized_title"),
                            r.get("identity", {}).get("season"), r.get("identity", {}).get("episode"))
@@ -251,7 +254,7 @@ def library(broadcasts, attempts, recordings, year):
         work = works.setdefault(work_id, {"title": title, "year": identity.get("year") or None, "seasons": {}})
         season = str(identity.get("season") or "unknown")
         episodes = work["seasons"].setdefault(season, {})
-        state = row.get("state") or row.get("decision") or row.get("status")
+        state = ("collected" if row.get("recording_state") == "success" else None) or row.get("state") or row.get("decision") or row.get("status")
         state = state if state in RECORDED | PLANNED else "missing"
         if row.get("fallback"):
             state = "missing"

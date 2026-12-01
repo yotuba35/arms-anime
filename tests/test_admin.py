@@ -223,3 +223,40 @@ def test_ffprobe_ignores_streams_with_unknown_codec_type(tmp_path, monkeypatch):
         "streams":[{"codec_type":"video"},{"codec_type":"audio"},{}],
     })
     assert probe_media(tmp_path, {"path":"fixture.m2ts","size":42}, 300, "mpegts")
+
+
+@pytest.mark.parametrize(("ts_ok", "mp4_ok", "worker", "quality", "encode"), [
+    (True, False, "cancelled", "success", "cancelled"),
+    (True, False, "failed", "success", "failed"),
+    (True, False, "queued", "success", "queued"),
+    (False, True, "done", "success", "success"),
+    (False, False, "failed", "corrupt", "failed"),
+])
+def test_recording_and_encoding_axes_are_independent(tmp_path, monkeypatch, ts_ok, mp4_ok, worker, quality, encode):
+    from arms.booking import blocked, insert
+    from arms.recording_state import retry_allowed
+    from arms.results import check_record
+    from arms.trial import slot_for
+
+    engine = Engine(tmp_path)
+    engine.initialize()
+    _, item = sample(engine)
+    start = int(datetime.fromisoformat(item["start_at"]).timestamp() * 1000)
+    slot = slot_for(item, {"id": 8, "channelId": 1, "startAt": start, "endAt": start + 1_800_000,
+                           "name": item["name"]})
+    monkeypatch.setenv("ARMS_ENCODE_PROFILE", "Fixture")
+    monkeypatch.setattr("arms.results.probe_media", lambda root, asset, duration, kind: ts_ok if kind == "mpegts" else mp4_ok)
+    monkeypatch.setattr("arms.results.media_details", lambda *args: {"seconds": 1800})
+    with connect(engine.path) as db:
+        entry = insert(db, slot, "trial", 1)
+        ts = entry["directory"] + "/test.m2ts"
+        mp4 = entry["directory"] + "/test.mp4"
+        assets = [{"path": ts, "size": 1, "media_kind": "recording_ts", "recorded_ids": [4]}] if not mp4_ok else []
+        if mp4_ok:
+            assets.append({"path": mp4, "size": 2, "media_kind": "encoded", "recorded_ids": [4]})
+        check_record(db, entry, {"id": 4}, assets, {ts: {"state": worker}}, tmp_path, {"free_bytes": 1}, start + 1_900_000)
+        assert (entry["recording_state"], entry["encoding_state"]) == (quality, encode)
+        assert retry_allowed(entry) == (quality == "corrupt")
+        duplicate = slot | {"program_id": 9, "identity": slot["identity"] | {"confidence": "high"}}
+        entry["identity"]["confidence"] = "high"
+        assert blocked(duplicate, [entry]) == (quality == "success")

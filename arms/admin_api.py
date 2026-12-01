@@ -4,6 +4,7 @@ import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
@@ -78,7 +79,9 @@ class Access:
 
 @asynccontextmanager
 async def engine_lifespan(app):
-    access = Access(setting("ADMIN_ORIGIN", "http://127.0.0.1:8212"), setting("ADMIN_PASSWORD", ""))
+    password_file = setting("ADMIN_PASSWORD_FILE")
+    password = Path(password_file).read_text(encoding="utf-8").rstrip("\r\n") if password_file else setting("ADMIN_PASSWORD", "")
+    access = Access(setting("ADMIN_ORIGIN", "http://127.0.0.1:8212"), password)
     engine = Engine(data_dir())
     engine.initialize()
     app.state.management = (engine, access)

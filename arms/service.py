@@ -16,6 +16,7 @@ from .operation import Runtime, event, site, sync
 from .policy import WorkCatalog, load
 from .planner import assess, enrich_inventory, occupied_slots
 from .results import reconcile
+from .recording_state import QUALITY_FAILURES, axes
 from .trial import fingerprint, shortlist, slot_for
 from .simulation import coverage, simulate
 from .sources import Calendar, Epg, JST, SourceError, jst
@@ -143,10 +144,18 @@ def collect(db, client, no_calendar=False, runtime=None, policy=None):
     trial = None
     if runtime:
         attempts = reconcile(db, reserves, inventory, assets, runtime.nas, storage, now_ms, site(epg))
-        failed_ids = {row.get("recorded_id") for row in attempts if row["state"] in {"failed", "waiting_rerun"}}
+        quality_by_record = {row.get("recorded_id"): axes(row) for row in attempts if row.get("recorded_id")}
         for record in inventory:
-            if record["id"] in failed_ids and not record.get("isRecording") and not record.get("isEncoding"):
+            if record["id"] not in quality_by_record or record.get("isRecording"):
+                continue
+            quality, encoding = quality_by_record[record["id"]]
+            record.update(recording_state=quality, encoding_state=encoding)
+            if quality == "success":
+                record["status"] = "recorded"
+            elif quality in QUALITY_FAILURES:
                 record["status"] = "failed"
+            elif quality == "deleted":
+                record["status"] = "unverified"
     decisions = assess(programs.values(), inventory, assets, reserves, matcher, channels, tuners, now_ms, channel_status)
     occupied = occupied_slots(inventory, reserves)
     simulation = simulate(decisions, programs, occupied, tuners, channels)

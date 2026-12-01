@@ -92,6 +92,8 @@ docker compose -f compose.manage.yaml up --build -d
 
 Open the [management UI](http://127.0.0.1:8212/manage) to configure channel and episode scope, correct matches, review recording candidates and results, and sync EPG data on demand. Dry Run is the default. Manual booking requires `ARMS_ADMIN_ALLOW_BOOKING=1` on the host. Auto additionally requires `ARMS_ENABLE_AUTO=1`. Use a single engine for live reservations. [Management and migration guide](MIGRATION.md)
 
+Recording and transcoding have separate statuses. A verified TS or transcoded file protects the episode from duplicate recording. A failed or canceled encode alone does not trigger a new recording.
+
 ## Ideas for the future
 
 These ideas are still unimplemented and may change as the project evolves.

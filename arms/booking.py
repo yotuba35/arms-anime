@@ -6,6 +6,7 @@ import httpx
 
 from .config import encode_profile, recording_root, setting
 from .identity import Identity, key, same_episode, work_id
+from .recording_state import QUALITY_FAILURES, axes
 from .sources import SourceError
 from .store import encode
 
@@ -137,8 +138,15 @@ def related(a, b):
 
 
 def blocked(slot, attempts):
-    return any(related(slot, row)
-               and (row["state"] in ACTIVE or row["program_id"] == slot["program_id"]) for row in attempts)
+    return any(related(slot, row) and protects(slot, row) for row in attempts)
+
+
+def protects(slot, entry):
+    quality, _ = axes(entry)
+    if quality in {"success", "deleted"}:
+        return True
+    return (slot["program_id"] == entry["program_id"]
+            or (entry["state"] in ACTIVE | {"failed", "waiting_rerun"} and quality not in QUALITY_FAILURES))
 
 
 def events(db):

@@ -18,6 +18,8 @@ const status = value => ({
   available:'受信可', unavailable:'受信不可', unknown:'未確認', subscribed:'契約あり',unsubscribed:'契約なし',
   confirmed:'確認済み',uncertain:'予約結果未確認',cancelled:'取消済み',
 })[value] || value;
+const recording = value => ({uncollected:'未収録',reserved:'予約済み',recording:'録画中',success:'録画成功',failed:'録画失敗',corrupt:'ファイル破損',deleted:'意図的削除',review:'確認待ち'})[value] || value;
+const encoding = value => ({not_started:'未実施',queued:'待機中',running:'変換中',success:'変換成功',failed:'変換失敗',cancelled:'変換取消',not_applicable:'対象外'})[value] || value;
 const panel = (title, body) => `<section class="card manage-panel"><h2>${escape(title)}</h2>${body}</section>`;
 const button = (title, action, disabled = false) => `<button type="button" data-action="${action}" ${disabled ? 'disabled' : ''}>${escape(title)}</button>`;
 const select = (name, label, options, current = '') => `<label>${label}<select name="${name}">${options.map(([v,t]) =>
@@ -101,10 +103,11 @@ function recordings() {
       <div class="manage-list">${options || '同期後に候補が表示されます。'}</div>
       ${state.run && state.revision !== state.synced_revision ? '<p class="sub">変更を反映するには運用タブで最新EPGと同期してください。</p>' : ''}
       <div class="manage-actions"><button type="submit" ${state.can_book && !state.stopped && state.revision === state.synced_revision ? '' : 'disabled'}>選択した放送枠を予約承認</button>${button('作品・話数の判定を修正', 'to-library')}</div></form>`) +
-    panel('ARMsの予約と録画結果', state.bookings.map(row => `<div class="manage-row"><div><strong>${escape(row.name)}</strong><small>${escape(status(row.state))} · 予約 #${escape(row.reserve_id || '未確定')}</small>
-      ${row.ts_bytes || row.mp4_bytes || row.qnap_worker ? `<small>TS ${escape(row.ts_bytes ?? '未確認')} B${row.ts_integrity_verified === true ? '（確認済み）' : ''} · MP4 ${escape(row.mp4_bytes ?? '未確認')} B · 変換 ${escape(status(row.qnap_worker?.state || 'unknown'))}</small>` : ''}
+    panel('ARMsの予約と録画結果', state.bookings.map(row => `<div class="manage-row"><div><strong>${escape(row.name)}</strong><small>${escape(recording(row.recording_state))} · ${escape(encoding(row.encoding_state))} · 予約 #${escape(row.reserve_id || '未確定')}</small>
+      ${row.ts_bytes || row.mp4_bytes || row.qnap_worker ? `<small>TS ${escape(row.ts_bytes ?? '未確認')} B${row.ts_integrity_verified === true ? '（確認済み）' : ''} · MP4 ${escape(row.mp4_bytes ?? '未確認')} B</small>` : ''}
       <div class="manage-actions">${row.state === 'reserved' && state.can_book && state.stopped && row.reserve_id ? button('予約を取り消す', 'cancel-' + row.reserve_id) : ''}
-      ${['review','failed','waiting_rerun'].includes(row.state) && row.reserve_id && !row.integrity_verified ? button('再収集を指定', 'retry-' + row.reserve_id) : ''}</div></div></div>`).join('') || '台帳に結果がありません。');
+      ${['failed','corrupt'].includes(row.recording_state) && row.reserve_id ? button('再収集を指定', 'retry-' + row.reserve_id) : ''}
+      ${row.recording_state === 'review' && row.reserve_id && !row.ts_bytes && !row.mp4_bytes ? button('意図的削除として記録', 'deleted-' + row.reserve_id) : ''}</div></div></div>`).join('') || '台帳に結果がありません。');
 }
 
 function library() {
@@ -190,6 +193,7 @@ content.addEventListener('click', async event => {
     if (action === 'resume-manual') return await send('start',{mode:'dry-run'},'手動予約の停止を解除しますか？');
     if (action === 'stop') return await send('stop',{},'新規予約を停止しますか？ 既存の予約は残ります。');
     if (action.startsWith('cancel-')) return await send('cancel',{ids:[Number(action.slice(7))]},'ARMsが作成した予約を取り消しますか？');
+    if (action.startsWith('deleted-')) return await send('mark-deleted',{ids:[Number(action.slice(8))]},'すでに削除済みの録画として記録しますか？');
     if (action.startsWith('retry-')) return await send('retry',{ids:[Number(action.slice(6))]},'この録画の再収集を指定しますか？');
     await send(action);
   } catch (error) { notify(error.message,true); }

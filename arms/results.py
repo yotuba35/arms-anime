@@ -6,6 +6,7 @@ from pathlib import Path
 from .booking import entries, owns, save
 from .config import setting
 from .identity import key
+from .recording_state import QUALITY_FAILURES, axes, encoding_state
 from .storage import media_details, probe_media
 
 GRACE = 30 * 60 * 1000
@@ -29,8 +30,8 @@ def worker_states(root, relevant):
             if request.get("size") != asset["size"] or mtime is not None and request.get("mtime") != mtime // 10**9:
                 continue
             status = read_metadata(job / "status.json")
-            if not status and (job / "cancel").is_file():
-                status = {"state": "cancelled"}
+            if not status:
+                status = {"state": "cancelled" if (job / "cancel").is_file() else "queued"}
             result = read_metadata(job / "result.json") if status.get("state") == "done" else {}
             if source in states:
                 states[source] = {"state": "ambiguous"}
@@ -82,7 +83,7 @@ def reconcile(db, reserves, records, assets, root, storage, now, site=None):
     for entry in attempts:
         if site and entry.get("site") not in (None, site):
             continue
-        if entry["state"] in {"rejected", "waiting_rerun", "cancelled"}:
+        if entry["state"] in {"rejected", "cancelled"} or axes(entry)[0] == "deleted":
             continue
         matches = [reserve for reserve in reserves if owns(entry, reserve)]
         if len(matches) > 1:
@@ -104,9 +105,9 @@ def reconcile(db, reserves, records, assets, root, storage, now, site=None):
                  epg_recording_window_seconds=(record["endAt"] - record["startAt"]) / 1000,
                  epg_drop_counts={field: drop.get(field) for field in ("dropCnt", "errorCnt", "scramblingCnt")})
             if record.get("isRecording"):
-                save(db, entry, now, "recording", "epgstation_recording")
+                save(db, entry, now, "recording", "epgstation_recording", recording_state="recording")
                 continue
-        if entry["state"] == "failed":
+        if entry["state"] in {"failed", "waiting_rerun"} and axes(entry)[0] in QUALITY_FAILURES:
             if not reserve or reserve["endAt"] <= now:
                 save(db, entry, now, "waiting_rerun", "confirmed_recording_failure")
             continue
@@ -120,13 +121,13 @@ def reconcile(db, reserves, records, assets, root, storage, now, site=None):
             state = "review" if reserve.get("isConflict") or reserve.get("isSkip") or reserve.get("isOverlap") else "reserved"
             if now > entry["end_ms"] + GRACE:
                 state = "review"
-            save(db, entry, now, state, "reservation_status_observed")
+            save(db, entry, now, state, "reservation_status_observed", recording_state=state)
         elif entry["state"] in {"submitting", "uncertain"}:
             save(db, entry, now, "uncertain", "post_outcome_not_proven")
         elif entry["state"] == "completed" and "free_bytes" not in storage:
             continue
         elif entry["state"] in {"completed", "recorded", "encoding", "recording"} or now > entry["end_ms"] + GRACE:
-            save(db, entry, now, "review", "recorded_result_missing_or_unobservable")
+            save(db, entry, now, "review", "recorded_result_missing_or_unobservable", recording_state="review")
         elif now < entry["start_ms"]:
             save(db, entry, now, "review", "reservation_missing_before_broadcast")
     return attempts
@@ -134,61 +135,55 @@ def reconcile(db, reserves, records, assets, root, storage, now, site=None):
 
 def check_record(db, entry, record, assets, jobs, root, storage, now):
     drop = record.get("dropLogFile") or record.get("dropLog") or {}
+    dropped = any(drop.get(k, 0) for k in ("dropCnt", "errorCnt", "scramblingCnt"))
     if "free_bytes" not in storage:
-        if any(drop.get(k, 0) for k in ("dropCnt", "errorCnt", "scramblingCnt")):
-            save(db, entry, now, "failed", "recording_error_counters")
+        if dropped and axes(entry)[0] != "success":
+            save(db, entry, now, "failed", "recording_error_counters", recording_state="failed")
         return
+
     linked = [asset for asset in assets if record["id"] in asset.get("recorded_ids", ())]
     ts = next((asset for asset in linked if asset["media_kind"] == "recording_ts"), None)
     mp4 = next((asset for asset in linked if asset["media_kind"] == "encoded"), None)
-    job = jobs.get(ts["path"]) if ts else None
-    save(db, entry, now, reason="nas_media_observed",
-         ts_bytes=ts["size"] if ts else None, mp4_bytes=mp4["size"] if mp4 else None,
-         **({"qnap_worker": job} if job else {}))
-    if any(drop.get(k, 0) for k in ("dropCnt", "errorCnt", "scramblingCnt")):
-        save(db, entry, now, "failed", "recording_error_counters")
-        return
-    needs_ts = entry.get("retain_ts", True) or not entry.get("encode_profile")
-    if not ts and needs_ts:
-        save(db, entry, now, "review", "original_file_unverified")
-        return
-    durations = (entry["end_ms"] - entry["start_ms"]) / 1000
-    ts_fingerprint = [ts["path"], ts["size"], ts.get("inode"), ts.get("mtime_ns")] if ts else None
-    if ts and entry.get("ts_probe_fingerprint") != ts_fingerprint:
-        verified = probe_media(root, ts, durations, "mpegts")
-        details = media_details(root, ts) if verified else None
-        fields = {"ts_probe_fingerprint": ts_fingerprint} if verified else {}
-        save(db, entry, now, reason="original_ts_checked", ts_integrity_verified=verified,
-             media_details=(entry.get("media_details") or {}) | {"ts": details}, **fields)
-    worker_state = (job or {}).get("state")
-    if record.get("isEncoding") or worker_state in {"queued", "running", "encoding", "waiting", "working"}:
-        save(db, entry, now, "encoding", "encode_activity_observed")
-        return
-    only_ts = "encode_profile" in entry and entry["encode_profile"] is None
-    if not mp4 and not only_ts:
-        if worker_state == "cancelled":
-            save(db, entry, now, "review", "qnap_encode_cancelled")
-        elif worker_state == "failed":
-            save(db, entry, now, "failed", "qnap_encode_failed")
-        elif now > entry["end_ms"] + ENCODE_GRACE or entry["state"] == "completed":
-            save(db, entry, now, "review", "encoded_file_unverified")
-        else:
-            save(db, entry, now, "recorded", "ts_linked_waiting_for_encoding")
-        return
-    media = {"ts": (ts, "mpegts")} if needs_ts else {}
-    if not only_ts:
-        media["mp4"] = (mp4, "mp4")
-    fingerprint = [[asset["path"], asset["size"], asset.get("inode"), asset.get("mtime_ns")]
-                   for asset, _ in media.values()]
-    if entry.get("media_fingerprint") == fingerprint or (
-        all(entry.get("ts_integrity_verified", False) if kind == "ts" else probe_media(root, asset, durations, form)
-            for kind, (asset, form) in media.items())
-    ):
-        details = entry.get("media_details") if entry.get("media_fingerprint") == fingerprint else {
-            kind: (entry.get("media_details") or {}).get("ts") if kind == "ts" else media_details(root, asset)
-            for kind, (asset, _) in media.items()
-        }
-        save(db, entry, now, "completed", "ts_size_duration_streams_verified" if only_ts else "ts_and_encoded_mp4_size_duration_streams_verified" if needs_ts else "encoded_mp4_size_duration_streams_verified",
-             media_fingerprint=fingerprint, media_details=details, integrity_verified=True)
+    job = (jobs.get(ts["path"]) if ts else None) or entry.get("qnap_worker") or {}
+    elapsed = (entry["end_ms"] - entry["start_ms"]) / 1000
+    ts_valid, ts_details, ts_key = inspect_file(root, ts, entry, "ts", elapsed, "mpegts")
+    mp4_valid, mp4_details, mp4_key = inspect_file(root, mp4, entry, "mp4", elapsed, "mp4")
+    source_bad = ts_details is not None and not ts_valid
+    quality_valid = mp4_valid or (ts_valid and not dropped)
+    quality = ("success" if quality_valid else "failed" if dropped else "corrupt" if source_bad else "review")
+    encoding = encoding_state(entry, job, record, mp4_valid)
+    if mp4_details is not None and not mp4_valid and encoding == "not_started":
+        encoding = "failed"
+    fields = dict(recording_state=quality, encoding_state=encoding, integrity_verified=quality_valid,
+                  ts_bytes=ts["size"] if ts else None, mp4_bytes=mp4["size"] if mp4 else None,
+                  ts_integrity_verified=ts_valid, mp4_integrity_verified=mp4_valid,
+                  ts_probe_fingerprint=ts_key if ts_valid else None,
+                  mp4_probe_fingerprint=mp4_key if mp4_valid else None,
+                  media_details={"ts": ts_details, "mp4": mp4_details}, qnap_worker=job)
+
+    # Keep the previous lifecycle field for old clients; the two axes determine collection and retry.
+    if quality in QUALITY_FAILURES:
+        legacy, reason = "failed", "recording_error_counters" if dropped else "source_ts_integrity_failed"
+    elif encoding == "running" or encoding == "queued":
+        legacy, reason = "encoding", "encode_activity_observed"
+    elif mp4_valid or ts_valid and encoding == "not_applicable":
+        legacy, reason = "completed", "playable_media_verified"
+    elif encoding == "cancelled":
+        legacy, reason = "review", "qnap_encode_cancelled"
+    elif encoding == "failed":
+        legacy, reason = "review", "encoded_file_failed"
+    elif ts and not mp4 and now <= entry["end_ms"] + ENCODE_GRACE and entry["state"] != "completed":
+        legacy, reason = "recorded", "ts_linked_waiting_for_encoding"
     else:
-        save(db, entry, now, "review", "ts_integrity_not_verified" if only_ts else "encoded_integrity_not_verified", integrity_verified=False)
+        legacy, reason = "review", "media_confirmation_needed"
+    save(db, entry, now, legacy, reason, **fields)
+
+
+def inspect_file(root, asset, entry, kind, elapsed, container):
+    if not asset:
+        return False, None, None
+    fingerprint = [asset["path"], asset["size"], asset.get("inode"), asset.get("mtime_ns"), elapsed]
+    if entry.get(f"{kind}_probe_fingerprint") == fingerprint and entry.get(f"{kind}_integrity_verified"):
+        return True, (entry.get("media_details") or {}).get(kind), fingerprint
+    valid = probe_media(root, asset, elapsed, container)
+    return valid, media_details(root, asset), fingerprint

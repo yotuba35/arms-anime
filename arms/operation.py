@@ -9,6 +9,7 @@ from .config import encode_profile, recording_root, setting
 from .booking import BookingAPI, TRIAL_LIMIT, WriteError, blocked, entries, owns, related, save, submit
 from .identity import key
 from .planner import conflict, occupied_slots, overlap
+from .recording_state import QUALITY_FAILURES, axes
 from .sources import SourceError
 from .storage import GIB, check, estimate, has_capacity
 from .trial import MIN_LEAD, fingerprint, padded, slot_for, trial_allowed
@@ -167,7 +168,7 @@ def sync(db, epg, mirakurun, runtime, rows, programs, channels, version):
     if recording_root() not in config.get("recorded", []) or (profile and profile not in config.get("encode", [])):
         return result | {"gate": "required_profile_or_recording_root_unavailable"}
     current_rows = {row["program_id"]: row for row in rows}
-    failed_ids = {entry.get("recorded_id") for entry in attempts if entry["state"] in {"failed", "waiting_rerun"}}
+    failed_ids = {entry.get("recorded_id") for entry in attempts if axes(entry)[0] in QUALITY_FAILURES}
     api = BookingAPI(epg)
     for group in options:
         if runtime.stopped or runtime.mode == "trial" and result["trial_used"] >= TRIAL_LIMIT:
