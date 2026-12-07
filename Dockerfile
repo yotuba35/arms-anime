@@ -1,4 +1,4 @@
-FROM python:3.13-slim AS base
+FROM python:3.15-slim AS base
 WORKDIR /opt/arms
 ENV ARMS_DATA=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY requirements.txt pyproject.toml README.md LICENSE ./
