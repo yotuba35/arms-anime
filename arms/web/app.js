@@ -126,7 +126,10 @@ const kindPill = kind => `<span class="pill ${['missed','rerun_wait'].includes(k
 function episodeRow(episode) {
   const slots = episode.kind ? `<p class="sub slot-line"><span>次の放送枠</span> ${episode.next_slot ? `${datedSlot(episode.next_slot)} ${recordingsLink(episode.next_slot)}` : '未確認（放送予定が見つかっていません）'}</p>
     <p class="sub slot-line"><span>代替枠の候補</span> ${episode.alt_slot ? `${datedSlot(episode.alt_slot)} ${recordingsLink(episode.alt_slot)}` : 'なし'}</p>` : '';
-  return `<div class="episode"><div class="row"><span>第${safe(episode.number)}話${episode.subtitle?' · '+safe(episode.subtitle):''}${episode.variant==='standard'?'':' · '+safe(episode.variant)}</span>${episode.kind ? kindPill(episode.kind) : statePill(episode.state)}</div>${slots}</div>`;
+  // A finished episode says whether its files were verified, and on what basis it is called complete.
+  const finished = finishedStates.includes(episode.state);
+  const proof = finished ? {state:episode.state, ...(episode.proof || {})} : null;
+  return `<div class="episode"><div class="row"><span>第${safe(episode.number)}話${episode.subtitle?' · '+safe(episode.subtitle):''}${episode.variant==='standard'?'':' · '+safe(episode.variant)}</span>${episode.kind ? kindPill(episode.kind) : finished ? stateBadge(proof) : statePill(episode.state)}</div>${finished ? basisNote(proof) : ''}${slots}</div>`;
 }
 function workCard(work) {
   const detail = work.seasons.map(season=>`<section><h3>${season.season==='unknown'?'シーズン表記なし':`シーズン ${safe(season.season)}`}</h3>
@@ -135,7 +138,7 @@ function workCard(work) {
   return `<details class="card work"><summary><div class="tags">${pill(eraNames[work.era])}${work.year?pill(work.year+'年'):''}</div><h2 class="title-text">${safe(work.title)}</h2>
     <p class="sub">総話数 ${work.total === null ? '不明' : count(work.total)} · 把握済み ${count(work.observed)}話</p>
     <progress aria-label="把握済み話数に対する収録進捗" value="${Number.isFinite(work.collected)?work.collected:0}" max="${Number.isFinite(work.observed)?Math.max(work.observed,1):1}"></progress>
-    <p class="sub">収録済み ${count(work.collected)}話　予約済み ${count(work.scheduled)}話　未収録 ${count(work.missing)}話</p>
+    <p class="sub">収録済み ${count(work.collected)}話${work.collected_unverified>0?`（うち完了・未検証 ${count(work.collected_unverified)}話）`:''}　予約済み ${count(work.scheduled)}話　未収録 ${count(work.missing)}話</p>
     ${kinds.length?`<p class="sub kinds">内訳: ${safe(kinds.join(' · '))}</p>`:''}</summary><div class="details stack">${detail}</div></details>`;
 }
 function setupLibrary(data, route={}) {
@@ -198,7 +201,7 @@ function reasonGroups(row, sameTitle='同一と判定した理由', episodeTitle
 function infoFor(row) {
   const job=row.qnap_worker || {};
   const drop=row.epg_drop_counts || {};
-  const items = [['予約ID',row.reserve_id],['識別信頼度',status(row.identity?.confidence)]];
+  const items = [['予約ID',row.reserve_id ?? ((row.state||row.decision)==='candidate' ? '予約なし' : null)],['識別信頼度',status(row.identity?.confidence)]];
   const hasMedia = ['recorded','encoding','completed','collected'].includes(row.state || row.decision)
     || row.recorded_id != null || row.ts_bytes != null || row.media_details?.ts != null;
   if (hasMedia) items.push(['録画ID',row.recorded_id],
@@ -252,7 +255,7 @@ function tunerList(data) {
   ${pill(row.isFault?'異常':!row.isAvailable?'利用不可':row.isFree?'空き':row.isUsing?'使用中':'不明',row.isFree?'ok':'warn')}</div>`));
 }
 function recordings() {return heading(...pages.recordings)+card('チューナー使用状況','<div id="tuners"></div>')+
-  `<div class="tab-wrap"></div>`+tabs(['録画予定','カレンダー','録画履歴','代替放送枠'],'録画管理');}
+  `<div class="tab-wrap"></div>`+tabs(['録画予定','カレンダー','録画履歴','代替放送枠','録画候補'],'録画管理');}
 // One alternative slot next to its primary slot: "主枠 … → 代替 …" with the pair's state.
 function slotLine(slot) {
   if(!slot)return '<span class="unconfirmed">未確認</span>';
@@ -271,11 +274,12 @@ function alternativeRow(row) {
       <div class="pair-slot"><small>代替</small><p>${slotLine(own)} ${altStatus}</p></div></div>
     ${reasonList(row)}${link(row.link)}</section>`;
 }
-const recordingTabs=['scheduled','calendar','history','alternatives'], reviewTabs=['duplicates','unidentified','failed','channels'];
+const recordingTabs=['scheduled','calendar','history','alternatives','candidates'], reviewTabs=['duplicates','unidentified','failed','channels'];
 function setupRecordings(data, route={}) {
   document.querySelector('#tuners').innerHTML=tunerList(data);
   bindTabs(i=>[()=>deferred(data.scheduled,record,undefined,'scheduled'),()=>'<div id="calendar"></div>',()=>deferred(data.history,record,undefined,'history'),
-    ()=>deferred(data.alternatives,alternativeRow,undefined,'alternatives')][i](),recordingTabs,route);
+    ()=>deferred(data.alternatives,alternativeRow,undefined,'alternatives'),
+    ()=>`<p class="sub">放送予定のうち、まだ予約していない候補です。</p>${deferred(data.candidates||[],record,'予約していない録画候補はありません。','candidates')}`][i](),recordingTabs,route);
   document.querySelector('[data-tab="1"]').addEventListener('click',()=>{
     const root=document.querySelector('#calendar');
     function draw(offset){

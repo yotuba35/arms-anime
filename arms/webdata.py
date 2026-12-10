@@ -216,13 +216,16 @@ def recording_lists(attempts, broadcasts, recordings, base, now, station_names):
     history.extend(from_recording(r, base, station_names) for r in recordings if r.get("id") not in used)
     alternatives = [r | {"link": epg_link(base, r["program_id"])} for r in broadcasts
                     if r["decision"] == "alternative" or r.get("fallback")]
-    return sorted(scheduled, key=lambda r: r["start_at"]), history, alternatives
+    # Upcoming airings that are not reserved (yet): reachable from the library's "next airing".
+    candidates = [r | {"link": epg_link(base, r["program_id"])} for r in broadcasts
+                  if r["decision"] == "candidate" and not r.get("fallback")]
+    return sorted(scheduled, key=lambda r: r["start_at"]), history, alternatives, candidates
 
 
-def slot_tabs(scheduled, history, alternatives):
+def slot_tabs(scheduled, history, alternatives, candidates=()):
     """Which recording tab holds each program, so other screens can link to the exact row."""
     tabs = {}
-    for name, rows in (("history", history), ("alternatives", alternatives), ("scheduled", scheduled)):
+    for name, rows in (("candidates", candidates), ("history", history), ("alternatives", alternatives), ("scheduled", scheduled)):
         for row in rows:
             if row.get("program_id") is not None:
                 tabs[row["program_id"]] = name
@@ -310,18 +313,18 @@ def build_view(view, report, attempts, approval, transitions, broadcasts, record
                                   "unidentified": report.get("unresolved")}}
     selected = {r["program_id"]: r for r in broadcasts}
     if view == "library":
-        scheduled, history, alternatives = recording_lists(attempts, broadcasts, recordings, base, now, {})
-        return {"works": library(broadcasts, attempts, recordings, now.year, now, slot_tabs(scheduled, history, alternatives))}
+        lists = recording_lists(attempts, broadcasts, recordings, base, now, {})
+        return {"works": library(broadcasts, attempts, recordings, now.year, now, slot_tabs(*lists))}
     if view == "recordings":
-        scheduled, history, alternatives = recording_lists(attempts, broadcasts, recordings, base, now, station_names)
-        tabs = slot_tabs(scheduled, history, alternatives)
-        return {"scheduled": scheduled, "history": history,
+        scheduled, history, alternatives, candidates = recording_lists(attempts, broadcasts, recordings, base, now, station_names)
+        tabs = slot_tabs(scheduled, history, alternatives, candidates)
+        return {"scheduled": scheduled, "history": history, "candidates": candidates,
                 "alternatives": alternative_pairs(alternatives, broadcasts, attempts, tabs),
                 "tuners": meta["connection"].get("tuners", []),
                 "connection": {name: meta["connection"].get(name) for name in ("epg", "mirakurun")}}
     if view == "review":
-        scheduled, history, alternatives = recording_lists(attempts, broadcasts, recordings, base, now, station_names)
-        tabs = slot_tabs(scheduled, history, alternatives)
+        lists = recording_lists(attempts, broadcasts, recordings, base, now, station_names)
+        tabs = slot_tabs(*lists)
         def duplicate(row):
             target = related_slot(row, selected, attempts, recordings, tabs, station_names)
             return row | {"link": epg_link(base, row["program_id"]), "related_slot": target,
@@ -362,6 +365,7 @@ def build_view(view, report, attempts, approval, transitions, broadcasts, record
 def library(broadcasts, attempts, recordings, year, now=None, tabs=None):
     works = {}
     facts = {}
+    proofs = {}
     order = {"missing": 0, "reserved": 1, "recording": 2, "recorded": 3, "encoding": 4, "collected": 5, "completed": 6}
     for row in [*broadcasts, *attempts, *[r for r in recordings if r["present"]]]:
         identity = row.get("identity") or {}
@@ -375,6 +379,7 @@ def library(broadcasts, attempts, recordings, year, now=None, tabs=None):
         state = ("collected" if row.get("recording_state") == "success" else None) or row.get("state") or row.get("decision") or row.get("status")
         raw_state = state
         state = state if state in RECORDED | PLANNED else "missing"
+        finished = raw_state in FINISHED
         if row.get("fallback"):
             state = "missing"
         for number in identity.get("episodes") or ([identity["episode"]] if identity.get("episode") else []):
@@ -382,12 +387,16 @@ def library(broadcasts, attempts, recordings, year, now=None, tabs=None):
             value = {"number": str(number), "variant": signature[0], "subtitle": identity.get("subtitle"), "state": state}
             if signature not in episodes or order[state] > order[episodes[signature]["state"]]:
                 episodes[signature] = value
+            if finished:
+                proofs.setdefault((work_id, season, signature), []).append(proof_of(row))
             if now is not None:
                 note_slot(facts.setdefault((work_id, season, signature), {"slots": {}, "failed": False, "rerun": False, "past": False}),
                           row, raw_state, now)
     for work_id, work in works.items():
         for season, episodes in work["seasons"].items():
             for signature, episode in episodes.items():
+                if episode["state"] in FINISHED:
+                    episode["proof"] = best_proof(proofs.get((work_id, season, signature), []))
                 if now is not None:
                     classify_episode(episode, facts.get((work_id, season, signature)), now, tabs or {})
         all_eps = [episode for season in work["seasons"].values() for episode in season.values()]
@@ -395,6 +404,8 @@ def library(broadcasts, attempts, recordings, year, now=None, tabs=None):
         work["collected"] = sum(episode["state"] in RECORDED for episode in all_eps)
         work["scheduled"] = sum(episode["state"] in PLANNED for episode in all_eps)
         work["missing"] = work["observed"] - work["collected"] - work["scheduled"]
+        work["collected_unverified"] = sum(episode["state"] in FINISHED and not proof_verified(episode.get("proof") or {})
+                                           for episode in all_eps)
         work["missing_kinds"] = {kind: sum(episode.get("kind") == kind for episode in all_eps) for kind in MISSING_KINDS}
         work["total"] = None
         first = work["year"]
@@ -402,6 +413,29 @@ def library(broadcasts, attempts, recordings, year, now=None, tabs=None):
         work["seasons"] = [{"season": k, "episodes": sorted(v.values(), key=lambda r: float(r["number"]) if r["number"].replace(".", "", 1).isdigit() else float("inf"))}
                            for k, v in sorted(work["seasons"].items())]
     return sorted(works.values(), key=lambda r: (-r["scheduled"], -r["collected"], key(r["title"])))
+
+
+FINISHED = {"completed", "collected"}
+
+
+def proof_of(row):
+    """What the UI needs to say why a recording is called complete (see completionBasis in vocab.js)."""
+    return {"integrity_verified": row.get("integrity_verified"), "ts_integrity_verified": row.get("ts_integrity_verified"),
+            "evidence": row.get("evidence") or [], "source": "archive" if row.get("archive_metadata_valid") else row.get("source")}
+
+
+def proof_verified(proof):
+    return (proof.get("integrity_verified") is True or proof.get("ts_integrity_verified") is True
+            or "ts_and_encoded_mp4_size_duration_streams_verified" in (proof.get("evidence") or []))
+
+
+def best_proof(candidates):
+    """The strongest evidence among the rows behind one episode: verified files, then NAS records, then EPGStation only."""
+    def rank(proof):
+        evidence = proof.get("evidence") or []
+        archive = proof.get("source") == "archive" or "permanent_archive_metadata_and_size" in evidence or "nas_media_observed" in evidence
+        return 2 if proof_verified(proof) else 1 if archive else 0
+    return max(candidates, key=rank, default={})
 
 
 MISSING_KINDS = ("before_air", "missed", "rerun_wait", "alt_reserved")
@@ -433,6 +467,7 @@ def classify_episode(episode, fact, now, tabs):
         return
     future = sorted(fact["slots"].values(), key=lambda slot: slot["start_at"])
     reserved = [slot for slot in future if slot["decision"] in PLANNED]
+    actionable = [slot for slot in future if slot["decision"] in PLANNED | {"candidate", "alternative"}]
     if episode["state"] in PLANNED:
         kind = "alt_reserved" if fact["failed"] or fact["past"] or fact["rerun"] else None
     elif fact["rerun"]:
@@ -443,7 +478,7 @@ def classify_episode(episode, fact, now, tabs):
         kind = "before_air" if future else "missed"
     if kind is None:
         return
-    nxt = (reserved or future or [None])[0]
+    nxt = (reserved or actionable or future or [None])[0]
     others = [slot for slot in future if nxt and slot["program_id"] != nxt["program_id"]]
     episode["kind"] = kind
     episode["next_slot"] = nxt and nxt | {"tab": tabs.get(nxt["program_id"])}

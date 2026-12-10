@@ -42,6 +42,22 @@ const card = run(`workCard(${JSON.stringify(work)})`);
 for (const part of ['放送前', '取り逃し', '次の放送枠', '代替枠の候補', 'href="#recordings/scheduled/5"', 'href="#recordings/alternatives/6"', '内訳: 放送前 1話 · 取り逃し 1話', '未確認（放送予定が見つかっていません）']) assert(card.includes(part), part);
 assert(!bad(card));
 assert(run(`library({})`).includes('未収録の種別'));
+// Finished episodes say whether the files were verified, and why they count as complete.
+const finishedWork = {title:'作品',year:'2026',era:'new',total:null,observed:3,collected:3,collected_unverified:2,scheduled:0,missing:0,missing_kinds:{},
+  seasons:[{season:'1',episodes:[
+    {number:'1',variant:'standard',state:'completed',proof:{integrity_verified:true,evidence:[]}},
+    {number:'2',variant:'standard',state:'completed',proof:{integrity_verified:null,evidence:[],source:null}},
+    {number:'3',variant:'standard',state:'collected',proof:{source:'archive',evidence:[]}}]}]};
+const finishedCard = run(`workCard(${JSON.stringify(finishedWork)})`);
+for (const part of ['（うち完了・未検証 2話）', '完了（未検証）', 'EPGStationの録画情報のみで判定、ファイル検証は未実施', 'NAS の保存済みファイル情報', 'ファイル検証済み']) assert(finishedCard.includes(part), part);
+assert.equal((finishedCard.match(/完了（未検証）/g) || []).length, 2); // the two unverified episodes
+assert(finishedCard.includes('>収録済み<'));
+assert(!bad(finishedCard));
+// Candidates are a tab of 録画管理, so a library link to them lands on a row.
+assert(run(`recordings()`).includes('録画候補'));
+assert(run(`recordingTabs`).includes('candidates'));
+assert(run(`record({name:'作品 #3',channel:'局A',start_at:'2026-12-18T01:00:00+09:00',decision:'candidate',program_id:11})`).includes('録画候補（未予約）'));
+assert(run(`record({name:'作品 #3',decision:'candidate',program_id:11})`).includes('予約なし'));
 
 // --- 3: pairs
 const pair = state => run(`alternativeRow(${JSON.stringify({program_id:3,name:'作品 #2',channel:'局B',start_at:'2026-12-14T01:00:00+09:00',

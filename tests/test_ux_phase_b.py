@@ -7,7 +7,8 @@ import httpx
 
 from arms.demo import seed
 from arms.sources import JST
-from arms.webdata import (alternative_pairs, connections, library, pair_state, related_slot, report_context, slot_tabs)
+from arms.webdata import (alternative_pairs, connections, library, pair_state, recording_lists, related_slot,
+                          report_context, slot_tabs)
 
 WEB = Path(__file__).resolve().parents[1] / "arms" / "web"
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=JST)
@@ -42,15 +43,44 @@ def test_missing_episodes_are_split_into_four_kinds_with_next_slots():
     held = broadcast(7, "4", "reserved", timedelta(days=2), reserve_id=9)
     held_attempt = attempt(held, "reserved", reserve_id=9)
     in_progress = attempt(broadcast(8, "5", "reserved", timedelta(minutes=-10)), "recording")
-    result = episodes([upcoming, missed, later, rerun_next, held],
-                      [rerun_attempt, failed, held_attempt, in_progress], tabs={7: "scheduled", 3: "alternatives"})
+    rows, attempts = [upcoming, missed, later, rerun_next, held], [rerun_attempt, failed, held_attempt, in_progress]
+    tabs = slot_tabs(*recording_lists(attempts, rows, [], "", NOW, {}))
+    result = episodes(rows, attempts, tabs=tabs)
     assert result["1"]["kind"] == "before_air" and result["1"]["next_slot"]["program_id"] == 1
-    assert result["1"]["next_slot"]["tab"] is None  # a plain candidate has no row in 録画管理
+    # A plain, unreserved candidate has its own row in 録画管理 (the 録画候補 tab), so the library can link to it.
+    assert result["1"]["next_slot"]["tab"] == "candidates"
     assert result["2"]["kind"] == "missed"
-    assert result["2"]["next_slot"]["program_id"] == 3 and result["2"]["next_slot"]["tab"] == "alternatives"
+    assert result["2"]["next_slot"]["program_id"] == 3 and result["2"]["next_slot"]["tab"] == "candidates"
     assert result["3"]["kind"] == "rerun_wait" and result["3"]["next_slot"]["program_id"] == 5
     assert result["4"]["kind"] == "alt_reserved" and result["4"]["next_slot"]["tab"] == "scheduled"
     assert "kind" not in result["5"]  # an ongoing recording is not "not recorded"
+
+
+def test_candidates_are_listed_for_recording_management():
+    candidate = broadcast(1, "1", "candidate", timedelta(days=2))
+    held = broadcast(2, "2", "reserved", timedelta(days=2), reserve_id=5)
+    fallback = broadcast(3, "2", "reserved", timedelta(days=3), reserve_id=5, fallback=True)
+    scheduled, history, alternatives, candidates = recording_lists([], [candidate, held, fallback], [], "", NOW, {})
+    assert [r["program_id"] for r in candidates] == [1]
+    assert [r["program_id"] for r in scheduled] == [2] and [r["program_id"] for r in alternatives] == [3]
+    assert slot_tabs(scheduled, history, alternatives, candidates) == {1: "candidates", 2: "scheduled", 3: "alternatives"}
+
+
+def test_finished_episodes_carry_verification_proof():
+    verified = attempt(broadcast(1, "1", "recorded", timedelta(days=-3)), "completed", integrity_verified=True)
+    epg_only = attempt(broadcast(2, "2", "recorded", timedelta(days=-2)), "completed")
+    archive = {"id": 9, "name": "作品 #3", "present": True, "status": "collected", "archive_metadata_valid": True,
+               "identity": broadcast(3, "3", "x", timedelta(0))["identity"]}
+    found = episodes([], [verified, epg_only], [archive])
+    assert found["1"]["proof"]["integrity_verified"] is True
+    assert found["2"]["proof"]["integrity_verified"] is None and found["2"]["proof"]["source"] is None
+    assert found["3"]["proof"]["source"] == "archive"
+    work = library([], [verified, epg_only], [archive], 2026, NOW, {})[0]
+    assert work["collected"] == 3 and work["collected_unverified"] == 2
+    # Several rows behind one episode: the strongest evidence wins.
+    both = episodes([], [epg_only, attempt(broadcast(2, "2", "recorded", timedelta(days=-2)), "completed", ts_integrity_verified=True)])
+    assert both["2"]["proof"]["ts_integrity_verified"] is True
+    assert "proof" not in episodes([broadcast(5, "5", "candidate", timedelta(days=1))])["5"]
 
 
 def test_recorded_episodes_have_no_missing_kind_and_counts_stay_the_same():
@@ -139,6 +169,14 @@ def test_demo_data_exercises_every_new_view(tmp_path, monkeypatch):
     works = {w["title"]: w for w in report_context(tmp_path, "library")["works"]}
     kinds = {e["kind"] for w in works.values() for s in w["seasons"] for e in s["episodes"] if "kind" in e}
     assert kinds == {"before_air", "missed", "rerun_wait", "alt_reserved"}
+    # Every airing the library names as next/alternative is a row in 録画管理, and the link names the right tab.
+    recordings = report_context(tmp_path, "recordings")
+    listed = {tab: {r["program_id"] for r in recordings[tab]} for tab in ("scheduled", "history", "alternatives", "candidates")}
+    slots = [e[name] for w in works.values() for s in w["seasons"] for e in s["episodes"] for name in ("next_slot", "alt_slot") if e.get(name)]
+    assert slots and all(slot["tab"] in listed and slot["program_id"] in listed[slot["tab"]] for slot in slots)
+    assert any(slot["tab"] == "candidates" for slot in slots)
+    proofs = [e["proof"] for w in works.values() for s in w["seasons"] for e in s["episodes"] if "proof" in e]
+    assert any(p["integrity_verified"] is True for p in proofs) and any(p["integrity_verified"] is None for p in proofs)
 
     pairs = {r["name"]: r["pair"] for r in report_context(tmp_path, "recordings")["alternatives"]}
     assert {p["state"] for p in pairs.values()} == {"waiting", "secured", "not_needed"}
