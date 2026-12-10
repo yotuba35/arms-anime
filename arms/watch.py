@@ -123,8 +123,8 @@ def final_report(root, approval, attempts, transitions, now):
                 samples.append(json.loads(line))
             except ValueError:
                 continue
-    lines = ["# ARMs Phase 2 Trial 結果", "",
-             f"Dry Run #{approval['run_id']} · {jst(now):%Y-%m-%d %H:%M JST}", "",
+    lines = ["# ARMs Phase 2 試験運用 結果", "",
+             f"プレビュー実行ID {approval['run_id']} · {jst(now):%Y-%m-%d %H:%M JST}", "",
              "| 番組 | 予約ID | 台帳状態 | TS実尺（秒） | ドロップ | TS / MP4（バイト） | QNAP変換（秒） | 整合性 |",
              "| --- | ---: | --- | ---: | ---: | --- | ---: | --- |"]
     for group in approval["plan"]["episodes"]:
