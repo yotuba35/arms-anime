@@ -4,6 +4,7 @@
 .venv/
 venv/
 data/
+data-c1/
 backups/
 *.sqlite*
 *.db

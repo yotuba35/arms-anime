@@ -128,7 +128,8 @@ def observe_premieres(db, assessments, source_data, now=None):
                     "channel": stations.get(airing.get("ChID")), "reception": matched["access"]["eligibility"] if matched else "unknown",
                     "epg_start": matched["start_at"] if matched else None, "epg_channel": matched["channel"] if matched else None,
                     "epg_program_id": matched.get("program_id") if matched else None,
-                    "confidence": matched["identity"]["confidence"] if matched else "external_only"}
+                    "confidence": matched["identity"]["confidence"] if matched else "external_only",
+                    "evidence": matched.get("evidence", []) if matched else []}
         if old:
             prior = json.loads(old[1])
             if prior.get("start") and (not start or datetime.fromisoformat(prior["start"]) <= now):
@@ -153,7 +154,8 @@ def observe_premieres(db, assessments, source_data, now=None):
                 "release_month": start.replace(day=1).isoformat(), "first_detected": now.isoformat(),
                 "channel": row["channel"], "epg_start": row["start_at"], "epg_channel": row["channel"],
                 "epg_program_id": row.get("program_id"),
-                "reception": row["access"]["eligibility"], "confidence": ident["confidence"]}
+                "reception": row["access"]["eligibility"], "confidence": ident["confidence"],
+                "evidence": row.get("evidence", [])}
         db.execute("""
             INSERT INTO premieres VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET payload=json_set(
                 premieres.payload,'$.epg_program_id',json_extract(excluded.payload,'$.epg_program_id'))

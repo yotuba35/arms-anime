@@ -15,6 +15,7 @@ from .admin_engine import Command, Engine, Input, audit, config_view
 from .booking import entries
 from .config import OVERRIDES, setting
 from .discord_routes import configured_routes
+from .discord_vocab import policy_text
 from .notices import (ACTIONS, acknowledge, airing_timestamp, discard_disabled_notices, enqueue, lease, materialize_premieres, materialize_status, report_due,
                       season_rows, storage_status)
 from .operation import utc_ms
@@ -239,23 +240,38 @@ def choice(request: Request, cmd: Choice):
     try:
         with scan_lock(engine.root), connect(engine.path) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM discord_actions WHERE id=?", (cmd.interaction,)).fetchone():
-                return response({"status": "already_applied"})
             revision, policy = load(db)
             row = db.execute("SELECT payload FROM notification_outbox WHERE id=? AND state='sent' "
-                             "AND kind IN ('premiere','reminder')", (cmd.notice,)).fetchone()
+                             "AND kind IN ('premiere','reminder','continuation')", (cmd.notice,)).fetchone()
             destination = db.execute("SELECT guild,channel FROM notification_destinations WHERE id=?",
                                      (cmd.notice,)).fetchone()
             if destination and destination != (cmd.guild, cmd.channel):
                 raise HTTPException(403)
             data = json.loads(row[0]) if row else {}
+            if not row:
+                raise HTTPException(409, "送信済みの新作通知が見つかりません。Webの作品ライブラリで方針を設定してください。")
+            if db.execute("SELECT 1 FROM discord_actions WHERE id=?", (cmd.interaction,)).fetchone():
+                return response({"status": "already_applied", "title": data["title"], "action": cmd.action})
             if data.get("expires", 0) <= now:
-                raise HTTPException(409, "通知の有効期限が過ぎています。")
+                raise HTTPException(409, "通知の有効期限が過ぎたため保存できません。Webの作品ライブラリで方針を設定してください。")
             catalog = load_catalog(db)
             fresh = next((row for row in season_rows(db, now, catalog, policy, current=False) if row["id"] == data["id"]), None)
-            if (not fresh or fresh["state"] != "unanswered" or fresh["work"] != data["work"] or
-                    fresh["generation"] != data["generation"] or revision != data["revision"]):
-                raise HTTPException(409, "録画方針または識別情報が更新されています。")
+            if not fresh or fresh["work"] != data["work"]:
+                raise HTTPException(409, "作品の識別情報が変わったため保存できません。Webの作品ライブラリで作品を確認してください。")
+            entry = catalog["works"].get(fresh["work"], {})
+            desired = ACTIONS.get(cmd.action)
+            same = desired is not None and (entry.get("policy"), entry.get("scope")) == desired
+            if cmd.action == "series":
+                series = entry.get("series")
+                same = same and (not series or catalog["series"][series]["policy"] in {"favorite", "priority", "record"})
+            if same:
+                db.execute("INSERT INTO discord_actions VALUES (?,?)", (cmd.interaction, now))
+                return response({"status": "already_applied", "title": fresh["title"], "action": cmd.action})
+            # Compare only this work, including inherited preferences. Unrelated settings
+            # revisions must not invalidate every already-delivered notification.
+            if (fresh["generation"] != data["generation"] or any(
+                    fresh.get(key) != data.get(key) for key in ("policy", "scope", "policy_source"))):
+                raise HTTPException(409, f"現在の方針は「{policy_text(fresh)}」です。通知後に変更されたため上書きしません。Webの作品ライブラリで確認・変更してください。")
             if cmd.action == "later":
                 inserted = db.execute("INSERT OR IGNORE INTO premiere_deferrals VALUES (?,?)", (data["id"], now))
                 if inserted.rowcount:
@@ -275,7 +291,7 @@ def choice(request: Request, cmd: Choice):
             db.execute("INSERT INTO discord_actions VALUES (?,?)", (cmd.interaction, now))
     except SourceError:
         raise HTTPException(409, "同期中です。少し待って再試行してください。") from None
-    return response({"status": "applied"})
+    return response({"status": "applied", "title": fresh["title"], "action": cmd.action})
 
 
 @router.post("/lease")

@@ -11,15 +11,39 @@ import httpx
 
 from .config import setting
 from .discord_api import COMMANDS
+from .discord_vocab import CHOICES, LATER_HINT, IGNORE_HINT, policy_text, reason_text
 from .discord_routes import configured_routes
 from .sources import JST
 
 LOG = logging.getLogger(__name__)
-CHOICES = {"series": "シリーズ録画", "priority": "優先録画", "first": "第1話だけ録画",
-           "ignore": "興味なし", "later": "あとで"}
+CONFIDENCE_NAMES = {"high": "高", "medium": "中", "low": "低", "external_only": "外部情報のみ"}
 STATES = {"unanswered": "未回答", "excluded": "除外", "selected": "録画対象",
           "eligible": "受信・契約条件を確認済み", "review": "受信・契約条件を確認待ち",
           "excluded_reception": "受信対象外", "unknown": "受信未確認"}
+
+
+def choice_response(result, action):
+    if result.is_success:
+        data = result.json()
+        title = str(data.get("title") or "作品")[:160]
+        verb = "設定済みです" if data.get("status") == "already_applied" else "設定しました"
+        message = (f'「{title}」を「{CHOICES[action]}」に{verb}。'
+                   if action != "later" else f'「{title}」は「あとで」として受け付けました。')
+        hint = LATER_HINT if action == "later" else IGNORE_HINT if action == "ignore" else ""
+        return message + "Webの作品ライブラリで確認・変更できます。" + hint
+    # Never echo an arbitrary server body (it may contain internal details).
+    if result.status_code == 409:
+        try:
+            detail = result.json().get("detail")
+            if isinstance(detail, str):
+                return detail[:700]
+        except ValueError:
+            pass
+    causes = {403: "操作権限または通知先の設定が一致しません。管理者に設定の確認を依頼してください。",
+              404: "Discord連携APIが有効ではありません。管理者に連携設定の確認を依頼してください。",
+              422: "通知ボタンの情報が不正です。Webの作品ライブラリで方針を設定してください。"}
+    return "録画方針を保存できません。" + causes.get(result.status_code,
+        "ARMsの保存処理でエラーが発生しました。同じボタンを再試行し、続く場合は管理者に確認を依頼してください。")
 
 
 def date_text(value):
@@ -86,7 +110,9 @@ def notification(item):
         else:
             summary = f'作品紹介\n{data["summary"]}' if data.get("summary") else "番組概要なし"
         message = (f"**{heading}**\n{season_text(data)}\n"
-                   f'シーズン {data.get("season") or "未確認"} · 識別 {data["confidence"]}\n'
+                   f'現在の方針: {policy_text(data)}\n'
+                   f'判定根拠: {"・".join(reason_text(code) for code in data.get("evidence", [])) or "未確認"}\n'
+                   f'シーズン {data.get("season") or "未確認"} · 識別 {CONFIDENCE_NAMES.get(data["confidence"], "未確認")}\n'
                    f'ジャンル {genre} · 対象年齢 {data.get("age") or "未確認"}\n{summary}')
     elif kind in {"daily", "test_daily"}:
         lines = [f'{row["name"]} {row.get("episode") or ""} {row["channel"] or ""}' for row in data["recordings"]]
@@ -108,14 +134,15 @@ def notification(item):
                    f'安全制御 {data["safety"] or "正常"} · {data["check"]}')
         if kind == "storage":
             message += f'\n空き {gb(data["storage"]["free"])} · 予約を見込んだ空き {gb(data["storage"]["projected_free"])}'
-    bounded = message.encode("utf-16-le")[:3800].decode("utf-16-le", errors="ignore")
+    bounded = message.encode("utf-16-le")[:3400].decode("utf-16-le", errors="ignore")
     if bounded != message:
         bounded = bounded[:-1] + "…"
     payload = {"content": bounded + f"\n`arms:{identifier}`", "nonce": identifier,
                "enforce_nonce": True, "allowed_mentions": {"parse": []}}
-    if kind in {"premiere", "reminder"}:
+    if kind in {"premiere", "reminder", "continuation"}:
+        payload["content"] += "\nボタンで方針を変更できます。未回答の作品は「あとで」の後も初回放送24時間前以降に最大1回再通知（再通知設定が有効・初回通知から4時間以上経過時）。「除外」はこの作品の再通知を停止します。"
         payload["components"] = [{"type": 1, "components": [
-            {"type": 2, "style": 4 if key == "ignore" else 2, "label": label, "custom_id": f"arms:{identifier}:{key}"}
+            {"type": 2, "style": 4 if key == "ignore" else 2, "label": ("変更: " if data.get("policy") else "") + label, "custom_id": f"arms:{identifier}:{key}"}
             for key, label in CHOICES.items()]}]
     return payload
 
@@ -326,10 +353,9 @@ async def main():
                 try:
                     result = await api.post("choice", json=actor(interaction) | {"notice": fields[1], "action": fields[2],
                                                                                 "interaction": str(interaction.id)})
-                    message = ("録画方針を保存しました。" if result.is_success else
-                               "保存できませんでした。Webの確認画面から現在の方針を確認してください。")
+                    message = choice_response(result, fields[2])
                 except httpx.HTTPError:
-                    message = "現在ARMsに接続できません。"
+                    message = "ARMsとの通信に失敗し、保存結果を確認できません。同じボタンを再試行してください。Webの作品ライブラリでも現在の方針を確認できます。"
                 await interaction.followup.send(message, ephemeral=True)
 
         client = Gateway(intents=intents, allowed_mentions=mentions)

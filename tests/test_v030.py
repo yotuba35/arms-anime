@@ -272,6 +272,10 @@ def test_discord_api_auth_permissions_actions_and_old_buttons(tmp_path, monkeypa
             assert item["kind"] == "premiere"
             ack = target | {"id":item["id"],"lease":item["lease"],"state":"sent","message":"55"}
             assert (await api.post("/internal/discord/receipt", headers=headers, json=ack)).status_code == 200
+            # Unrelated configuration changes must not invalidate this work's buttons.
+            with connect(engine.path) as db, db:
+                revision, policy = load(db)
+                db.execute("INSERT OR REPLACE INTO admin_config VALUES (1,?,?)", (revision + 1, dumps(policy)))
             choice = actor | {"notice":item["id"],"interaction":"65","action":"later"}
             assert (await api.post("/internal/discord/choice", headers=headers, json=choice)).status_code == 200
             rows = (await api.post("/internal/discord/query", headers=headers, json=actor | {"command":"new"})).json()["rows"]
@@ -279,7 +283,10 @@ def test_discord_api_auth_permissions_actions_and_old_buttons(tmp_path, monkeypa
             choice |= {"interaction":"66","action":"first"}
             assert (await api.post("/internal/discord/choice", headers=headers, json=choice)).status_code == 200
             assert (await api.post("/internal/discord/choice", headers=headers, json=choice)).json()["status"] == "already_applied"
-            assert (await api.post("/internal/discord/choice", headers=headers, json=choice | {"interaction":"67"})).status_code == 409
+            assert (await api.post("/internal/discord/choice", headers=headers, json=choice | {"interaction":"67"})).json()["status"] == "already_applied"
+            conflict = await api.post("/internal/discord/choice", headers=headers, json=choice | {"interaction":"68", "action":"ignore"})
+            assert conflict.status_code == 409
+            assert "録画（第1話だけ）" in conflict.json()["detail"]
     asyncio.run(run())
     assert Engine(tmp_path).snapshot()["catalog"]["works"][A]["scope"] == "first"
 
