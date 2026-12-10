@@ -121,7 +121,17 @@ function library(data) {
     <p class="sub" id="matches" aria-live="polite"></p><div class="library-grid grid" id="works"></div><div id="more-works" class="load-more"></div>`;
 }
 const eraNames = {new:'新作',old:'旧作',unknown:'初出年不明'};
-const recordingsLink = (slot, label='録画管理の該当行 ›') => slot?.tab ? `<a class="jump" href="#recordings/${safe(slot.tab)}/${safe(slot.program_id)}">${safe(label)}</a>` : '';
+// Airings ARMs does not record have no row in 録画管理; say why and point to where they can be handled.
+const notRecordable = {
+  access_review:['受信・契約の確認待ちのため予約対象外','#review/channels','受信未確認の局を見る ›'],
+  operator_review:['話数の確認待ちのため予約対象外','#review/unidentified','話数・識別を見る ›'],
+  operator_excluded:['録画対象外に設定済み'], channel_excluded:['対象外のチャンネル'],
+};
+const recordingsLink = (slot, label='録画管理の該当行 ›') => {
+  if (slot?.tab) return `<a class="jump" href="#recordings/${safe(slot.tab)}/${safe(slot.program_id)}">${safe(label)}</a>`;
+  const [why, href, text] = notRecordable[slot?.decision] || [];
+  return why ? `<span class="not-recordable">${safe(why)}</span>${href ? ` <a class="jump" href="${href}">${safe(text)}</a>` : ''}` : '';
+};
 const kindPill = kind => `<span class="pill ${['missed','rerun_wait'].includes(kind) ? 'warn' : ''}" title="${safe(missingHints[kind] || '')}">${safe(missingKinds[kind])}</span>`;
 function episodeRow(episode) {
   const slots = episode.kind ? `<p class="sub slot-line"><span>次の放送枠</span> ${episode.next_slot ? `${datedSlot(episode.next_slot)} ${recordingsLink(episode.next_slot)}` : '未確認（放送予定が見つかっていません）'}</p>

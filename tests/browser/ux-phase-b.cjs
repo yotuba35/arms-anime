@@ -41,6 +41,10 @@ const work = {title:'作品',year:'2026',era:'new',total:null,observed:4,collect
 const card = run(`workCard(${JSON.stringify(work)})`);
 for (const part of ['放送前', '取り逃し', '次の放送枠', '代替枠の候補', 'href="#recordings/scheduled/5"', 'href="#recordings/alternatives/6"', '内訳: 放送前 1話 · 取り逃し 1話', '未確認（放送予定が見つかっていません）']) assert(card.includes(part), part);
 assert(!bad(card));
+const review = run(`episodeRow(${JSON.stringify({number:'1',variant:'standard',state:'missing',kind:'before_air',next_slot:{program_id:8,start_at:'2026-12-14T01:00:00+09:00',channel:'局B',tab:null,decision:'access_review'},alt_slot:null})})`);
+assert(review.includes('受信・契約の確認待ちのため予約対象外') && review.includes('href="#review/channels"'));
+assert(run(`recordingsLink({decision:'operator_excluded',tab:null})`).includes('録画対象外に設定済み'));
+assert.equal(run(`recordingsLink({decision:'candidate',tab:null})`), '');
 assert(run(`library({})`).includes('未収録の種別'));
 // Finished episodes say whether the files were verified, and why they count as complete.
 const finishedWork = {title:'作品',year:'2026',era:'new',total:null,observed:3,collected:3,collected_unverified:2,scheduled:0,missing:0,missing_kinds:{},

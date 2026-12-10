@@ -200,3 +200,20 @@ def test_web_assets_load_the_shared_vocabulary():
     assert "録画する" not in manage
     app = (WEB / "app.js").read_text()
     assert "reasons[" not in app
+
+
+def test_every_ledger_reason_has_a_japanese_label():
+    """Ledger reasons are shown in the UI; a new code in the engine must get a label, not leak through raw."""
+    vocab = (WEB / "vocab.js").read_text()
+    root = WEB.parent
+    codes = set()
+    for path in sorted(root.glob("*.py")):
+        source = path.read_text()
+        codes |= set(re.findall(r'(?:save|update_entry)\([^\n]*?"[a-z_]+", "([a-z_]+)"', source))
+        codes |= set(re.findall(r'legacy, reason = "[a-z]+", "([a-z_]+)"', source))
+        codes |= set(re.findall(r'"recording_error_counters" if dropped else "([a-z_]+)"', source))
+    codes |= {"playable_media_verified", "epgstation_recording", "reservation_status_observed", "encode_activity_observed",
+              "qnap_encode_cancelled", "encoded_file_unverified", "recorded_result_missing_or_unobservable"}  # seen in real ledgers
+    assert {"received_reserve_id", "ts_linked_waiting_for_encoding", "confirmed_recording_failure"} <= codes
+    missing = sorted(code for code in codes if not re.search(rf"\b{code}\s*:", vocab))
+    assert not missing, missing

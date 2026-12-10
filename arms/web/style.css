@@ -67,7 +67,7 @@ a.metric{display:block;color:inherit;text-decoration:none}a.metric:hover,a.metri
 @media(max-width:760px),(pointer:coarse){
   button,.filters input,.filters select,.tabs button,.actions button{min-height:44px}
   .actions button{width:44px;font-size:18px}
-  nav a,.brand,.section-head a,.jump,.hero a,.page-title a,.tab-wrap a{min-height:44px;display:inline-flex;align-items:center}
+  nav a,.brand,.section-head a,.jump,.hero a,.page-title a,.tab-wrap a,a[target=_blank]{min-height:44px;display:inline-flex;align-items:center}
   .record summary,.work summary,summary{min-height:44px;display:flex;align-items:center;flex-wrap:wrap}
   .work summary{display:block;padding-block:6px}
   .record>summary.line{padding-block:2px}
