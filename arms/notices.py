@@ -385,13 +385,13 @@ def start_ms(row):
     return int(datetime.fromisoformat(row["start_at"]).timestamp() * 1000)
 
 
-def conflict_side(row, program_id, role, alternatives, fallback=None):
+def conflict_side(row, program_id, role, alternatives, fallback=None, fallback_id=None):
     identity = row.get("identity") or {}
     side = {"program_id": program_id, "title": identity.get("title") or row.get("name"),
             "episode": identity.get("episode"), "channel": row.get("channel"),
             "start": start_ms(row), "role": role, "alternatives": alternatives}
     if fallback:
-        side["fallback"] = {"start": start_ms(fallback), "channel": fallback.get("channel")}
+        side["fallback"] = {"program_id": fallback_id, "start": start_ms(fallback), "channel": fallback.get("channel")}
     return side
 
 
@@ -403,21 +403,20 @@ def materialize_conflicts(db, report, rows, policy, now, settings):
     """
     if not notification_enabled(settings, "conflict", {}):
         return []
-    answered = {entry.get("a") for entry in (policy.get("conflicts") or {}).values()} | {
-        entry.get("b") for entry in (policy.get("conflicts") or {}).values()}
+    answered = set(policy.get("conflicts") or {})  # per pair: an answer to A-B says nothing about A-C
     horizon = (now + int(settings.get("AUTO_HORIZON_HOURS", 24)) * 3600) * 1000
     queued = []
     for pair in (report.get("simulation") or {}).get("contentions", ()):
         displaced, keeper = rows.get(pair["displaced"]), rows.get(pair["keeper"])
-        if not displaced or not keeper or {pair["displaced"], pair["keeper"]} & answered:
+        key = conflict_key(pair["displaced"], pair["keeper"])
+        if not displaced or not keeper or key in answered:
             continue
         sides = [conflict_side(displaced, pair["displaced"], "displaced", pair["displaced_alternatives"],
-                               rows.get(pair.get("fallback"))),
+                               rows.get(pair.get("fallback")), pair.get("fallback")),
                  conflict_side(keeper, pair["keeper"], "keeper", pair["keeper_alternatives"])]
         sides.sort(key=lambda side: (side["start"], side["program_id"]))
         if sides[0]["start"] <= now * 1000 or min(side["start"] for side in sides) > horizon:
             continue
-        key = conflict_key(pair["displaced"], pair["keeper"])
         payload = {"key": key, "outcome": pair["outcome"], "a": sides[0], "b": sides[1],
                    "expires": max(side["start"] for side in sides) // 1000}
         queued.append(enqueue(db, f"conflict:{key}", "conflict", payload, now))

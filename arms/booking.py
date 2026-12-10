@@ -145,6 +145,9 @@ def protects(slot, entry):
     quality, _ = axes(entry)
     if quality in {"success", "deleted"}:
         return True
+    if entry["state"] == "cancelled" and entry.get("conflict_yielded"):
+        # Cancelled after a Discord conflict answer: only this broadcast is spent, other airings stay available.
+        return slot["program_id"] == entry["program_id"]
     return (slot["program_id"] == entry["program_id"]
             or (entry["state"] in ACTIVE | {"failed", "waiting_rerun"} and quality not in QUALITY_FAILURES))
 

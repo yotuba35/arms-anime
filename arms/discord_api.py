@@ -12,7 +12,7 @@ from pydantic import Field
 
 from .admin_api import response
 from .admin_engine import Command, Engine, Input, audit, config_view
-from .booking import ACTIVE, entries
+from .booking import entries, update_entry
 from .config import OVERRIDES, setting
 from .discord_routes import configured_routes
 from .discord_vocab import policy_text
@@ -422,41 +422,95 @@ def cancel(request: Request, cmd: Cancel):
                                      "cancel_uncertain": "uncertain"}.get(state, "remaining"), "reason": reason})
 
 
+STARTED = {"submitting", "uncertain", "recording", "recorded", "encoding", "completed", "review"}
+REBOOK_MARGIN_MS = 3_600_000  # keep a fallback booking unless its first airing is at least an hour away
+
+
+def reserved_at(ledger, program_id):
+    return next((row for row in ledger if program_id and row.get("program_id") == program_id
+                 and row["state"] == "reserved" and row.get("reserve_id") is not None), None)
+
+
+def give_up_reservation(engine, entry, reason):
+    """Cancel through the one guarded path. Marks the entry so that other airings of the episode stay open."""
+    hold = {"title": entry["name"], "role": reason, "result": "remaining", "reason": None}
+    with connect(engine.path) as db:
+        _, policy = load(db)
+        try:
+            done = engine.cancel_reservation(db, policy, entry["reserve_id"])
+        except SourceError as error:
+            hold["reason"] = cancel_reason(error)
+            return hold, False
+        with db:
+            if done["state"] == "cancelled":
+                update_entry(db, done, utc_ms(), reason="conflict_choice_yielded", conflict_yielded=True)
+    hold["result"] = "cancelled" if done["state"] == "cancelled" else "uncertain"
+    return hold, done["state"] == "cancelled"
+
+
 @router.post("/conflict")
 def conflict_answer(request: Request, cmd: ConflictAnswer):
-    """Save the answer as a policy; the next judgement reads it. No reservation is touched."""
+    """Save the answer as a policy; the next judgement reads it.
+
+    Automatic booking normally reserves the winning side before this question is even delivered, so an
+    answer is accepted while reservations exist. A reservation is only given up through the guarded
+    cancellation path (new bookings stopped, host allows it, at least 30 minutes ahead, ARMs-owned).
+    """
     engine, _ = permitted(request, cmd, "choice")
     now = utc_ms() // 1000
     try:
-        with scan_lock(engine.root), connect(engine.path) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            revision, policy = load(db)
-            data = sent_notice(db, cmd, "conflict")
-            sides = data["a"], data["b"]
-            title = {"a": sides[0]["title"], "b": sides[1]["title"]}
-            known = db.execute("SELECT 1 FROM discord_actions WHERE id=?", (cmd.interaction,)).fetchone()
-            current = (policy.get("conflicts") or {}).get(data["key"])
-            if known or (current and current["choice"] == cmd.answer):
+        with scan_lock(engine.root):
+            with connect(engine.path) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                revision, policy = load(db)
+                data = sent_notice(db, cmd, "conflict")
+                sides = data["a"], data["b"]
+                title = {"a": sides[0]["title"], "b": sides[1]["title"]}
+                if now * 1000 >= sides[0]["start"]:
+                    raise HTTPException(409, "どちらかの放送が始まっているため、この確認には回答できません。")
+                if cmd.answer == "both" and not all(side["alternatives"] for side in sides):
+                    raise HTTPException(409, "代替の放送枠がない作品があるため「両方代替枠で」は選べません。AまたはBを優先してください。")
+                yielding = [side for key, side in zip("ab", sides) if cmd.answer == "both" or cmd.answer != key]
+                ledger = entries(db)
+                if any(row.get("program_id") == side["program_id"] and row["state"] in STARTED
+                       for side in yielding for row in ledger):
+                    raise HTTPException(409, "譲る側の録画はすでに始まっているか完了しているため、回答を反映できません。Webの録画管理で確認してください。")
+                known = db.execute("SELECT 1 FROM discord_actions WHERE id=?", (cmd.interaction,)).fetchone()
+                current = (policy.get("conflicts") or {}).get(data["key"])
+                changed = not current or current["choice"] != cmd.answer
+                if changed:
+                    conflicts = {key: value for key, value in (policy.get("conflicts") or {}).items() if value.get("until", 0) > now}
+                    conflicts[data["key"]] = {"a": sides[0]["program_id"], "b": sides[1]["program_id"], "choice": cmd.answer,
+                                              "until": max(side["start"] for side in sides) // 1000 + 86400, "at": now}
+                    policy["conflicts"] = conflicts
+                    db.execute("INSERT OR REPLACE INTO admin_config VALUES(1,?,?)", (revision + 1, encode(policy)))
+                    audit(db, "discord_conflict", {"revision": revision + 1, "actor": cmd.user, "key": data["key"], "answer": cmd.answer})
                 if not known:
                     db.execute("INSERT INTO discord_actions VALUES (?,?)", (cmd.interaction, now))
-                return response({"status": "already_applied", "answer": cmd.answer, "titles": title})
-            if now * 1000 >= sides[0]["start"]:
-                raise HTTPException(409, "どちらかの放送が始まっているため、この確認には回答できません。")
-            if cmd.answer == "both" and not all(side["alternatives"] for side in sides):
-                raise HTTPException(409, "代替の放送枠がない作品があるため「両方代替枠で」は選べません。AまたはBを優先してください。")
-            ids = {side["program_id"] for side in sides}
-            if any(row.get("program_id") in ids and row["state"] in ACTIVE - {"cancelled"} for row in entries(db)):
-                raise HTTPException(409, "どちらかの放送がすでに予約されているため、回答を反映できません。Webの録画管理で確認してください。")
-            conflicts = {key: value for key, value in (policy.get("conflicts") or {}).items() if value.get("until", 0) > now}
-            conflicts[data["key"]] = {"a": sides[0]["program_id"], "b": sides[1]["program_id"], "choice": cmd.answer,
-                                      "until": max(side["start"] for side in sides) // 1000 + 86400, "at": now}
-            policy["conflicts"] = conflicts
-            db.execute("INSERT OR REPLACE INTO admin_config VALUES(1,?,?)", (revision + 1, encode(policy)))
-            audit(db, "discord_conflict", {"revision": revision + 1, "actor": cmd.user, "key": data["key"], "answer": cmd.answer})
-            db.execute("INSERT INTO discord_actions VALUES (?,?)", (cmd.interaction, now))
+            # Existing reservations that stand in the way of the answer.
+            plan = [(reserved_at(ledger, side["program_id"]), "contested") for side in yielding]
+            if cmd.answer != "both":
+                favored = next(side for key, side in zip("ab", sides) if key == cmd.answer)
+                fallback = favored.get("fallback") or {}
+                if (favored.get("role") == "displaced" and fallback.get("program_id")
+                        and favored["start"] - now * 1000 >= REBOOK_MARGIN_MS):
+                    plan.append((reserved_at(ledger, fallback["program_id"]), "fallback"))
+            holds, ok = [], True
+            for entry, reason in plan:
+                if not entry:
+                    continue
+                if not ok:
+                    holds.append({"title": entry["name"], "role": reason, "result": "remaining", "reason": "先に取り消す予約が取り消せなかったため"})
+                    continue
+                hold, ok = give_up_reservation(engine, entry, reason)
+                holds.append(hold)
+                changed = changed or ok
+            if any(hold["result"] != "cancelled" for hold in holds):
+                with connect(engine.path) as db, db:
+                    audit(db, "discord_conflict_reservation_kept", {"actor": cmd.user, "key": data["key"], "holds": holds})
     except SourceError:
         raise HTTPException(409, "同期中です。少し待って再試行してください。") from None
-    return response({"status": "applied", "answer": cmd.answer, "titles": title})
+    return response({"status": "applied" if changed else "already_applied", "answer": cmd.answer, "titles": title, "holds": holds})
 
 
 @router.post("/lease")

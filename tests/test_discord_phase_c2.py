@@ -14,6 +14,7 @@ from arms.discord_bot import cancel_response, conflict_response, notification
 from arms.discord_routes import Routes
 from arms.discord_vocab import CONFLICT_CHOICES, REASON_LABELS
 from arms.identity import CalendarMatcher, Identity
+from arms.booking import entries
 from arms.notices import (MORNING_LIMIT, broadcast_day_end, conflict_key, enqueue, materialize_conflicts,
                           materialize_morning, morning_items, notification_enabled, report_due)
 from arms.planner import assess
@@ -511,14 +512,40 @@ def test_answer_rejections_explain_the_next_step(asked):
     with pytest.raises(HTTPException, match="代替の放送枠がない"):
         answer(identifier, "both")
     assert answer(identifier, "a")["status"] == "applied"
+    # A reservation on the winning side, or one that merely exists, never blocks an answer.
     with connect(engine.path) as db, db:
-        ledger_row(db, entry("booked", DAY, reserve_id=9, program_id=1))
+        ledger_row(db, entry("booked", DAY + timedelta(hours=9), reserve_id=9, program_id=1, state="recording"))
         db.execute("DELETE FROM discord_actions")
         revision, policy = load(db)
         policy["conflicts"] = {}
         db.execute("INSERT OR REPLACE INTO admin_config VALUES(1,?,?)", (revision + 1, encode(policy)))
-    with pytest.raises(HTTPException, match="すでに予約されている"):
+    # Program 1 is already recording: choosing "B" would make it yield, which cannot be honoured.
+    with pytest.raises(HTTPException, match="すでに始まっている"):
         answer(identifier, "b", "57")
+    assert answer(identifier, "a", "58")["status"] == "applied"
+
+
+def test_answer_to_one_pair_does_not_silence_another_pair_with_the_same_program(engine):
+    rows = broadcast_rows()
+    rows[3] = rows[2] | {"program_id": 3, "name": "別作品 #1", "identity": {"title": "別作品", "episode": "1"}}
+    report = {"simulation": {"contentions": [contention(), contention(displaced=3, fallback=None, displaced_alternatives=1)]}}
+    with connect(engine.path) as db, db:
+        _, policy = load(db)
+        answered = policy | {"conflicts": {conflict_key(1, 2): {"a": 1, "b": 2, "choice": "a", "at": NOW}}}
+        queued = materialize_conflicts(db, report, rows, answered, NOW, settings())
+        keys = [json.loads(db.execute("SELECT payload FROM notification_outbox WHERE id=?", (identifier,)).fetchone()[0])["key"]
+                for identifier in queued]
+        assert keys == ["1:3"]  # A-B is answered; A-C is a different conflict and is still asked
+        # Without any answer both pairs are asked, once each.
+        both = materialize_conflicts(db, report, rows, policy, NOW + 5, settings())
+        assert len(both) == 2 and queued[0] in both
+
+
+def test_latest_answer_wins_when_a_program_is_in_two_answers():
+    first = {"a": 1, "b": 2, "choice": "a", "at": 10}
+    later = {"a": 1, "b": 3, "choice": "both", "at": 20}
+    assert conflict_overrides({"conflicts": {"1:2": first, "1:3": later}}) == {1: "alternate", 3: "alternate"}
+    assert conflict_overrides({"conflicts": {"1:3": later, "1:2": first | {"at": 30}}})[1] == "priority"
 
 
 def test_started_conflict_cannot_be_answered(asked, monkeypatch):
@@ -539,6 +566,173 @@ def test_lease_withdraws_answered_or_vanished_conflicts(engine, monkeypatch):
         discord_api.refresh_conflicts(db, None, {}, policy | {"conflicts": {"1:2": {"choice": "a"}}},
                                       settings(), {"fresh": True}, NOW)
         assert db.execute("SELECT state FROM notification_outbox WHERE id=?", (identifier,)).fetchone() == ("obsolete",)
+
+
+# --------------------------------------------------------------------------- scan -> auto booking -> notice -> answer -> next judgement
+
+
+def multi_epg(entries_by_reserve, deletes, methods):
+    def handle(request):
+        methods.append(request.method)
+        path = request.url.path
+        if request.method == "DELETE":
+            deletes.append(path)
+            return httpx.Response(200, json={})
+        if path == "/api/version":
+            return httpx.Response(200, json={"version": "2.10.0"})
+        if path == "/api/recording":
+            return httpx.Response(200, json={"records": [], "total": 0})
+        if path.startswith("/api/reserves/"):
+            row = entries_by_reserve[int(path.rsplit("/", 1)[1])]
+            return httpx.Response(200, json={"id": row["reserve_id"], "programId": row["program_id"], "channelId": 1,
+                                             "startAt": row["start_ms"], "endAt": row["end_ms"], "name": row["name"],
+                                             "directory": row["directory"]})
+        row = next(row for row in entries_by_reserve.values() if path.endswith(f'/{row["program_id"]}'))
+        return httpx.Response(200, json={"id": row["program_id"], "channelId": 1, "startAt": row["start_ms"],
+                                         "endAt": row["end_ms"], "name": row["name"]})
+    return handle
+
+
+def scan_and_auto_book(engine):
+    """One scan: judge, store the report, then let automatic booking reserve what was selected."""
+    from arms.store import publish
+
+    by_id, result = scenario()
+    booked = {}
+    with connect(engine.path) as db, db:
+        publish(db, {"generated_at": DAY.isoformat(), "simulation": result}, list(by_id.values()), [], [])
+        revision, policy = load(db)
+        policy["settings"] |= {"DISCORD_NOTIFY_CONFLICT": True}
+        db.execute("INSERT OR REPLACE INTO admin_config VALUES(1,?,?)", (revision + 1, encode(policy)))
+        for program_id in sorted(result["selected"]):
+            number, row = 10 + program_id, by_id[program_id]  # reserve id 11 for program 1, 14 for program 4
+            booked[number] = entry(f"auto{program_id}", datetime.fromisoformat(row["start_at"]), reserve_id=number,
+                                   program_id=program_id, identity=row["identity"], title=row["identity"]["title"])
+            ledger_row(db, booked[number])
+    return by_id, result, booked
+
+
+def slot_of(by_id, program_id):
+    start = int(datetime.fromisoformat(by_id[program_id]["start_at"]).timestamp() * 1000)
+    return {"program_id": program_id, "channel_id": 1, "start_ms": start, "end_ms": start + LENGTH,
+            "identity": by_id[program_id]["identity"]}
+
+
+def poll_conflict(engine):
+    found = drain()["conflict"]
+    with connect(engine.path) as db, db:
+        db.execute("UPDATE notification_outbox SET state='sent' WHERE id=?", (found["id"],))
+    return found
+
+
+def test_answer_after_automatic_booking_reaches_the_next_judgement(engine, monkeypatch):
+    from arms.booking import blocked
+
+    monkeypatch.setenv("ARMS_ADMIN_ALLOW_BOOKING", "1")
+    (engine.root / "STOP_BOOKING").write_text("")
+    by_id, result, booked = scan_and_auto_book(engine)
+    assert result["selected"] == [1, 4] or set(result["selected"]) == {1, 4}  # 1 keeps the slot, 2 fell back to 4
+    found = poll_conflict(engine)  # the notice is only delivered after the booking above
+    assert found["payload"]["a"]["program_id"] == 1 and found["payload"]["b"]["fallback"]["program_id"] == 4
+    deletes, methods = [], []
+    engine.http = lambda: httpx.Client(transport=httpx.MockTransport(multi_epg(booked, deletes, methods)))
+
+    reply = answer(found["id"], "b")  # prefer the displaced work (program 2) at its first airing
+    assert reply["status"] == "applied"
+    assert [(hold["role"], hold["result"]) for hold in reply["holds"]] == [("contested", "cancelled"), ("fallback", "cancelled")]
+    assert deletes == ["/api/reserves/11", "/api/reserves/14"] and set(methods) <= {"GET", "DELETE"}
+    with connect(engine.path, readonly=True) as db:
+        policy, attempts = load(db)[1], entries(db)
+    assert {row["state"] for row in attempts} == {"cancelled"} and all(row["conflict_yielded"] for row in attempts)
+
+    # Next scan: the answer is read, the first airing goes to the preferred work and the other work moves.
+    _, nxt = scenario(policy["conflicts"])
+    assert set(nxt["selected"]) == {2, 3}
+    # The same two works still overlap, now the other way round; the answered pair is not asked again.
+    assert [(pair["displaced"], pair["keeper"]) for pair in nxt["contentions"]] == [(1, 2)]
+    with connect(engine.path) as db, db:
+        assert materialize_conflicts(db, {"simulation": nxt}, by_id, policy, NOW + 900, settings()) == []
+    assert [bool(blocked(slot_of(by_id, pid), attempts)) for pid in (1, 2, 3, 4)] == [True, False, False, True]
+    # Control: without the marker the cancelled bookings would still hold both episodes.
+    plain = [{**row, "conflict_yielded": False} for row in attempts]
+    assert [bool(blocked(slot_of(by_id, pid), plain)) for pid in (1, 2, 3, 4)] == [True, True, True, True]
+
+
+def test_answer_keeping_the_automatic_result_changes_no_reservation(engine, monkeypatch):
+    monkeypatch.setenv("ARMS_ADMIN_ALLOW_BOOKING", "1")
+    (engine.root / "STOP_BOOKING").write_text("")
+    by_id, _, booked = scan_and_auto_book(engine)
+    found = poll_conflict(engine)
+    deletes, methods = [], []
+    engine.http = lambda: httpx.Client(transport=httpx.MockTransport(multi_epg(booked, deletes, methods)))
+    reply = answer(found["id"], "a")  # prefer program 1, which is already reserved
+    assert reply["status"] == "applied" and reply["holds"] == [] and deletes == []
+    _, nxt = scenario({"1:2": {"a": 1, "b": 2, "choice": "a", "at": NOW}})
+    assert set(nxt["selected"]) == {1, 4}
+
+
+def test_both_alternate_only_gives_up_the_contested_booking(engine, monkeypatch):
+    monkeypatch.setenv("ARMS_ADMIN_ALLOW_BOOKING", "1")
+    (engine.root / "STOP_BOOKING").write_text("")
+    by_id, _, booked = scan_and_auto_book(engine)
+    found = poll_conflict(engine)
+    deletes, methods = [], []
+    engine.http = lambda: httpx.Client(transport=httpx.MockTransport(multi_epg(booked, deletes, methods)))
+    reply = answer(found["id"], "both")
+    assert [hold["result"] for hold in reply["holds"]] == ["cancelled"] and deletes == ["/api/reserves/11"]  # 14 is already the alternate
+
+
+def test_answer_is_kept_and_cancellation_can_be_retried_when_booking_is_running(engine, monkeypatch):
+    monkeypatch.setenv("ARMS_ADMIN_ALLOW_BOOKING", "1")
+    by_id, _, booked = scan_and_auto_book(engine)  # no STOP_BOOKING: the existing gate refuses to cancel
+    found = poll_conflict(engine)
+    deletes, methods = [], []
+    engine.http = lambda: httpx.Client(transport=httpx.MockTransport(multi_epg(booked, deletes, methods)))
+    first = answer(found["id"], "b")
+    assert first["status"] == "applied" and deletes == []
+    assert [(hold["result"], bool(hold["reason"])) for hold in first["holds"]] == [("remaining", True), ("remaining", True)]
+    assert "停止" in first["holds"][0]["reason"]
+    with connect(engine.path, readonly=True) as db:
+        assert load(db)[1]["conflicts"]["1:2"]["choice"] == "b"
+        assert {row["state"] for row in entries(db)} == {"reserved"}
+        assert db.execute("SELECT count(*) FROM admin_audit WHERE action='discord_conflict_reservation_kept'").fetchone()[0] == 1
+    text = conflict_response(httpx.Response(200, json=first), "b")
+    assert "残っています" in text and "同じボタンをもう一度" in text
+    (engine.root / "STOP_BOOKING").write_text("")  # the operator stops new bookings, then presses the same button again
+    again = answer(found["id"], "b", "56")
+    assert again["status"] == "applied" and [hold["result"] for hold in again["holds"]] == ["cancelled", "cancelled"]
+    assert deletes == ["/api/reserves/11", "/api/reserves/14"]
+
+
+def test_fallback_is_kept_when_the_first_airing_is_too_close_to_rebook(engine, monkeypatch):
+    monkeypatch.setenv("ARMS_ADMIN_ALLOW_BOOKING", "1")
+    (engine.root / "STOP_BOOKING").write_text("")
+    by_id, _, booked = scan_and_auto_book(engine)
+    found = poll_conflict(engine)
+    deletes, methods = [], []
+    engine.http = lambda: httpx.Client(transport=httpx.MockTransport(multi_epg(booked, deletes, methods)))
+    first_start = int(datetime.fromisoformat(by_id[2]["start_at"]).timestamp())
+    monkeypatch.setattr(discord_api, "utc_ms", lambda: (first_start - 1800) * 1000)  # 30 minutes before
+    monkeypatch.setattr("arms.operation.utc_ms", lambda: (first_start - 3600) * 1000)
+    reply = answer(found["id"], "b")
+    assert [hold["role"] for hold in reply["holds"]] == ["contested"] and deletes == ["/api/reserves/11"]
+
+
+def test_long_titles_never_cut_off_the_link_or_the_instructions(engine):
+    link = "https://arms.example.test/manage/" + "x" * 150
+    long = "長い作品名" * 60
+    rows = [item(index, title=long, name=long) for index in range(10)]
+    payload = {"date": "2026-12-12", "total": 14, "items": rows, "fresh": False, "sync": rows[0]["start"], "web_url": link}
+    content = notification({"id": "b" * 24, "kind": "morning", "payload": payload})["content"]
+    assert link in content and "他4件" in content and "最終同期が古い" in content and "新規予約の停止中のみ" in content
+    assert content.endswith("`arms:" + "b" * 24 + "`") and len(content.encode("utf-16-le")) // 2 <= 2000
+    side = {"program_id": 1, "title": long, "episode": "3", "channel": "放送局" * 40, "start": rows[0]["start"],
+            "role": "keeper", "alternatives": 1}
+    other = side | {"program_id": 2, "role": "displaced", "fallback": {"program_id": 4, "start": rows[0]["start"], "channel": "代替局" * 40}}
+    message = notification({"id": "c" * 24, "kind": "conflict", "payload": {"key": "1:2", "a": side, "b": other}})
+    assert "どちらを優先しますか？" in message["content"] and "無回答の場合は現在の自動判定のまま" in message["content"]
+    assert len(message["content"].encode("utf-16-le")) // 2 <= 2000
+    assert all(len(button["label"]) <= 80 for button in message["components"][0]["components"])
 
 
 # --------------------------------------------------------------------------- vocabulary and responses

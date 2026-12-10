@@ -91,7 +91,23 @@ def conflict_response(result, answer):
     label = {"a": f"A「{first}」を優先", "b": f"B「{second}」を優先",
              "both": f"A「{first}」とB「{second}」を代替枠へ"}[answer]
     verb = "設定済みです" if data.get("status") == "already_applied" else "保存しました"
-    return f"{label}に{verb}。次回の判定から反映されます。予約はこの操作では変更しません。"
+    holds = data.get("holds") or []
+    if not holds:
+        return f"{label}に{verb}。次回の判定から反映されます。予約はこの操作では変更しません。"
+    lines = [f"{label}に{verb}。次回の判定から反映されます。"]
+    for hold in holds:
+        name = f'「{str(hold.get("title") or "予約")[:80]}」'
+        kind = "代替枠の予約" if hold.get("role") == "fallback" else "予約"
+        if hold["result"] == "cancelled":
+            lines.append(f"{name}の{kind}をEPGStationで取り消しました。")
+        elif hold["result"] == "uncertain":
+            lines.append(f"{name}の{kind}の取消結果を確認できていません。Webの録画管理で状態を確認してください。")
+        else:
+            why = f'（{hold["reason"]}）' if hold.get("reason") else ""
+            lines.append(f"{name}の{kind}は残っています{why}。")
+    if any(hold["result"] != "cancelled" for hold in holds):
+        lines.append("予約を取り消すには、Webで「新規予約を停止」した状態で、同じボタンをもう一度押してください。")
+    return "\n".join(lines)[:1900]
 
 
 def date_text(value):
@@ -146,37 +162,52 @@ def listing(command, data):
     return ("**" + data["label"] + "**\n" + "\n\n".join(line[:280] for line in rows))[:1900]
 
 
+def clip(text, size):
+    text = str(text)
+    return text if len(text) <= size else text[:size - 1] + "…"
+
+
+def fit(body, footer, limit=1700):
+    """Join body and footer within Discord's limit. Only the body is shortened: the footer holds the link and instructions."""
+    room = limit - len(footer.encode("utf-16-le")) // 2 - 1
+    units = body.encode("utf-16-le")
+    if len(units) // 2 > room:
+        body = units[:max(room, 0) * 2].decode("utf-16-le", errors="ignore")[:-1] + "…"
+    return body + footer
+
+
 def morning_text(data):
     items = data["items"]
-    lines = [f'{index + 1}. {date_text(row["start"])} {row.get("channel") or "放送局未確認"} '
-             f'{row.get("title") or row.get("name") or "番組名未確認"}{episode_text(row.get("episode"))}'
+    lines = [f'{index + 1}. {date_text(row["start"])} {clip(row.get("channel") or "放送局未確認", 16)} '
+             f'{clip(row.get("title") or row.get("name") or "番組名未確認", 40)}{episode_text(row.get("episode"))}'
              + ("" if row.get("cancellable") else "（ARMs管理外・ここでは取消不可）") for index, row in enumerate(items)]
     heading = f'**本日の録画予定 {data["date"]}**（翌朝5時まで・{data["total"]}件）'
     if not items:
-        return heading + "\n録画予定はありません。"
-    message = heading + "\n" + "\n".join(lines)
+        return heading + "\n録画予定はありません。", ""
+    footer = ""
     if data["total"] > len(items):
-        where = data.get("web_url") or "Webの録画管理"
-        message += f'\n他{data["total"] - len(items)}件は {where} で確認できます。'
+        where = clip(data.get("web_url") or "Webの録画管理", 200)
+        footer += f'\n他{data["total"] - len(items)}件は {where} で確認できます。'
     if not data.get("fresh"):
-        message += f'\n⚠ 最終同期が古い可能性があります（{date_text(data.get("sync"))}）。実際の予約はEPGStationで確認してください。'
-    return message + ("\n「取消」を押すと、その話を録画対象から除外し、EPGStationの予約取消を試みます。"
-                      "予約の取消は新規予約の停止中のみ実行できます。")
+        footer += f'\n⚠ 最終同期が古い可能性があります（{date_text(data.get("sync"))}）。実際の予約はEPGStationで確認してください。'
+    footer += ("\n「取消」を押すと、その話を録画対象から除外し、EPGStationの予約取消を試みます。"
+               "予約の取消は新規予約の停止中のみ実行できます。")
+    return heading + "\n" + "\n".join(lines), footer
 
 
 def side_text(label, side):
-    name = f'{side["title"]}{episode_text(side.get("episode"))}'
+    name = f'{clip(side["title"], 50)}{episode_text(side.get("episode"))}'
     role = "現在の自動判定ではこちらを録画します" if side["role"] == "keeper" else (
         "現在の自動判定では録画できません" if not side.get("fallback") else
-        f'現在の自動判定では代替枠（{date_text(side["fallback"]["start"])} {side["fallback"].get("channel") or ""}）に回ります')
-    return f'**{label}**: {name}（{date_text(side["start"])}・{side.get("channel") or "放送局未確認"}）\n　{role}（代替の放送枠 {side["alternatives"]}件）'
+        f'現在の自動判定では代替枠（{date_text(side["fallback"]["start"])} {clip(side["fallback"].get("channel") or "", 16)}）に回ります')
+    return f'**{label}**: {name}（{date_text(side["start"])}・{clip(side.get("channel") or "放送局未確認", 16)}）\n　{role}（代替の放送枠 {side["alternatives"]}件）'
 
 
 def conflict_text(data):
     a, b = data["a"], data["b"]
-    return (f'**録画枠の競合確認**\n{side_text("A", a)}\n{side_text("B", b)}\n'
-            f'A（{date_text(a["start"])}・{a.get("channel") or "放送局未確認"}）とB（{date_text(b["start"])}・{b.get("channel") or "放送局未確認"}）が競合しています。どちらを優先しますか？\n'
-            "無回答の場合は現在の自動判定のままです。「両方代替枠で」は、両方の作品を別の放送枠に回します（代替の放送枠がある場合のみ）。")
+    footer = (f'\nA（{date_text(a["start"])}・{clip(a.get("channel") or "放送局未確認", 16)}）とB（{date_text(b["start"])}・{clip(b.get("channel") or "放送局未確認", 16)}）が競合しています。どちらを優先しますか？\n'
+              "無回答の場合は現在の自動判定のままです。「両方代替枠で」は、両方の作品を別の放送枠に回します（代替の放送枠がある場合のみ）。")
+    return f'**録画枠の競合確認**\n{side_text("A", a)}\n{side_text("B", b)}', footer
 
 
 def notification(item):
@@ -206,9 +237,9 @@ def notification(item):
         if kind == "test_daily":
             message = "【テスト・架空データ】\n" + message
     elif kind == "morning":
-        message = morning_text(data)
+        message = fit(*morning_text(data))
     elif kind == "conflict":
-        message = conflict_text(data)
+        message = fit(*conflict_text(data))
     elif kind == "test":
         message = "【テスト】ARMsからの配信確認"
     elif kind == "result":

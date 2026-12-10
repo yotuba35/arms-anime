@@ -74,7 +74,8 @@ OVERRIDE_RANK = -1
 def conflict_overrides(policy):
     """Map program id -> "priority" | "alternate" from saved Discord conflict answers."""
     result = {}
-    for entry in ((policy or {}).get("conflicts") or {}).values():
+    # A program can appear in several answers; the most recent answer wins.
+    for entry in sorted(((policy or {}).get("conflicts") or {}).values(), key=lambda row: row.get("at", 0)):
         first, second, choice = entry.get("a"), entry.get("b"), entry.get("choice")
         if choice == "a":
             result[first] = "priority"
