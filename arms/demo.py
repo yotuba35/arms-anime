@@ -41,6 +41,15 @@ def seed(directory):
         broadcast(1006, comet, "2", "candidate", timedelta(days=8), 2),
         broadcast(1007, lighthouse, "", "access_review", timedelta(days=1), 3)
         | {"unresolved_reason": "episode_number_missing"},
+        # Alternative of an episode that is already recorded: no longer needed.
+        broadcast(1008, moon, "1", "alternative", timedelta(days=1), 2) | {"primary_id": 1001},
+        # Alternative that is actually reserved (held), next to its reserved primary.
+        broadcast(1009, comet, "1", "alternative", timedelta(days=3), 1) | {"primary_id": 1005},
+        # Missed airing (started without a recording) with a later airing already known.
+        broadcast(1010, moon, "5", "started_or_past", timedelta(hours=-3)),
+        broadcast(1011, moon, "5", "candidate", timedelta(days=5), 2),
+        # Primary failed earlier, alternative reserved.
+        broadcast(1013, comet, "4", "reserved", timedelta(days=2), 1) | {"reserve_id": 704},
     ]
     recordings = [{
         "id": 501, "name": rows[0]["name"], "programId": 1001, "channelId": 1,
@@ -75,9 +84,19 @@ def seed(directory):
         ]}}
         completed = slot(rows[0]) | {"token": "demo-past", "state": "completed", "recorded_id": 501}
         scheduled = primary | {"token": "demo-future", "state": "reserved", "reserve_id": 701}
+        held = slot(rows[8]) | {"token": "demo-alt-held", "state": "reserved", "reserve_id": 702}
+        verified = slot(broadcast(1014, moon, "0", "recorded", timedelta(days=-14))) | {
+            "token": "demo-verified", "state": "completed", "recorded_id": 502, "reserve_id": 705,
+            "integrity_verified": True, "ts_integrity_verified": True, "ts_bytes": 2180451387, "mp4_bytes": 612345678}
+        rerun = slot(broadcast(1015, comet, "2", "started_or_past", timedelta(days=-2), 2)) | {
+            "token": "demo-rerun", "state": "waiting_rerun", "reserve_id": 703}
+        failed = slot(broadcast(1016, comet, "4", "started_or_past", timedelta(days=-1))) | {
+            "token": "demo-failed", "state": "failed", "reserve_id": 706}
+        alternative_reserved = slot(rows[-1]) | {"token": "demo-alt-reserved", "state": "reserved"}
         with db:
             observe_catalog(db, rows, {}, now.isoformat())
             db.execute("INSERT INTO arm_control VALUES (1, ?)", (encode(plan),))
             db.executemany("INSERT INTO arm_attempts VALUES (?, 'trial', ?)", [
-                (attempt["token"], encode(attempt)) for attempt in (completed, scheduled)
+                (attempt["token"], encode(attempt)) for attempt in (
+                    completed, scheduled, held, verified, rerun, failed, alternative_reserved)
             ])

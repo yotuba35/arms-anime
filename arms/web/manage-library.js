@@ -2,8 +2,8 @@
 
 const workLibrary = (() => {
   const icons = {favorite:'★', priority:'↑', record:'●', automatic:'✦', low:'↓', exclude:'⊘'};
-  const labels = {favorite:'お気に入り', priority:'優先', record:'録画', automatic:'おまかせ', low:'低優先', exclude:'除外'};
-  const filters = {all:'すべて', favorite:'お気に入り', priority:'優先録画', record:'録画対象', automatic:'おまかせ',
+  const labels = policyNames;
+  const filters = {all:'すべて', favorite:'お気に入り', priority:'優先', record:'録画対象', automatic:'おまかせ',
     exclude:'除外', unanswered:'未設定・未回答', season:'今期の新作', collected:'収録済み', uncollected:'未収録'};
   const view = {query:'', filter:'all', genre:'', series:'', sort:'title', page:0, selected:new Set(), expanded:new Set(), detail:null, returnY:0};
   const feedback = new Map();
@@ -49,7 +49,7 @@ const workLibrary = (() => {
           summary:sources.find(([,data]) => data.summary),
           overview:state.program_overviews?.[id],
           image:observations.map(o => o.artwork || o.image).find(validArtwork),
-          broadcasts:[], history:[], seasonRows:[], episodeCatalog:[], episodes:new Map()});
+          broadcasts:[], bookings:[], history:[], seasonRows:[], episodeCatalog:[], episodes:new Map()});
       }
       return byId.get(id);
     };
@@ -57,6 +57,7 @@ const workLibrary = (() => {
     for (const [id, work] of Object.entries(state.works || {})) if (!state.aliases?.[id]) add(id, work.title);
     for (const row of state.season || []) add(row.work,row.title)?.seasonRows.push(row);
     for (const row of state.broadcasts || []) add(row.work_id,row.identity.title)?.broadcasts.push(row);
+    for (const row of state.bookings || []) byId.get(state.aliases?.[row.work_id] || row.work_id)?.bookings.push(row);
     for (const row of state.library_history || []) {
       const work = add(row.work,row.title);
       if (work) {
@@ -321,6 +322,28 @@ const workLibrary = (() => {
       </details></details>`;
   }
 
+  // Why an episode is not recorded yet, using the broadcasts and history already in the management state.
+  function missingKind(work, ep) {
+    if (ep.state === 'collected') return {};
+    const sameEpisode = (season, number) => (season || '') === (ep.season || '') && String(number) === String(ep.number);
+    const airings = work.broadcasts.filter(row => sameEpisode(row.identity.season, row.identity.episode));
+    const now = Date.now();
+    const future = airings.filter(row => Date.parse(row.start_at) >= now && ['candidate','alternative','reserved'].includes(row.decision))
+      .sort((a,b) => a.start_at.localeCompare(b.start_at));
+    const past = work.history.filter(row => sameEpisode(row.season, row.episode));
+    const attempts = work.bookings.filter(row => sameEpisode(row.identity?.season, row.identity?.episode));
+    const rerun = past.some(row => row.status === 'waiting_rerun') || attempts.some(row => row.state === 'waiting_rerun');
+    const failed = past.some(row => ['failed','corrupt','waiting_rerun'].includes(row.status)) ||
+      attempts.some(row => ['failed','waiting_rerun'].includes(row.state)) ||
+      airings.some(row => row.decision === 'started_or_past');
+    const kind = ep.state === 'reserved' ? (failed ? 'alt_reserved' : '') : rerun ? 'rerun_wait' : failed ? 'missed' : future.length ? 'before_air' : 'missed';
+    const next = future.find(row => row.decision === 'reserved') || future[0];
+    return {kind, next, alt: future.find(row => row !== next)};
+  }
+  function slotLine(label, row) {
+    return row ? `<small>${label} ${escape(when(row.start_at))} · ${escape(row.channel)} <button type="button" class="work-link" data-jump-program="${row.program_id}">録画タブで見る ›</button></small>` : '';
+  }
+
   function detail(force = false) {
     const node = root.querySelector('.work-detail');
     const work = works().get(view.detail);
@@ -337,8 +360,10 @@ const workLibrary = (() => {
     const listedEpisodes = eps.map(ep => {
       const key = JSON.stringify([work.id,ep.season,ep.number]);
       const included = state.episodes?.[key];
+      const why = missingKind(work, ep);
       return `<li><div>${ep.season ? `<span class="sub">S${escape(ep.season)} </span>` : ''}<b>第${escape(ep.number)}話</b> ${escape(ep.subtitle)}
-        <span class="pill ${ep.state === 'collected' ? 'ok' : ep.state === 'reserved' ? 'warn' : ''}">${{collected:'収録済み',reserved:'予約済み',missing:'未収録'}[ep.state]}</span></div>
+        <span class="pill ${ep.state === 'collected' ? 'ok' : ep.state === 'reserved' ? 'warn' : ''}">${why.kind ? missingKinds[why.kind] : {collected:'収録済み',reserved:'予約済み',missing:'未収録'}[ep.state]}</span>
+        ${why.kind ? `<span class="sub">${escape(missingHints[why.kind])}</span>${slotLine('次の放送枠', why.next) || '<small>次の放送枠は未確認</small>'}${slotLine('代替枠の候補', why.alt)}` : ''}</div>
         <div class="work-episode-actions" role="group" aria-label="第${attr(ep.number)}話の録画対象">
         <button type="button" data-episode="true" data-season="${attr(ep.season)}" data-number="${attr(ep.number)}" aria-pressed="${included === true}">録画</button>
         <button type="button" data-episode="false" data-season="${attr(ep.season)}" data-number="${attr(ep.number)}" aria-pressed="${included === false}">除外</button></div></li>`;
@@ -515,7 +540,7 @@ const workLibrary = (() => {
         <div class="work-list-side">
           <section class="work-toolbar" aria-label="作品を絞り込む">
             <label class="work-search"><span aria-hidden="true">⌕</span><input type="search" name="work-query" aria-label="作品名・別名で検索" placeholder="作品名・別名で検索" value="${attr(view.query)}"></label>
-            <div class="work-filter-chips">${Object.entries(filters).map(([key,label])=>`<button type="button" data-work-filter="${key}" aria-pressed="${view.filter===key}">${label}</button>`).join('')}</div>
+            <div class="work-filter-chips">${Object.entries(filters).map(([key,label])=>`<button type="button" data-work-filter="${key}" aria-pressed="${view.filter===key}" ${key === 'record' ? 'title="お気に入り・優先・録画・低優先のいずれかを設定した作品"' : ''}>${label}</button>`).join('')}</div>
             <div class="work-filters"><label>ジャンル<select name="genre"></select></label><label>シリーズ<select name="series"></select></label>
               <label>並び順<select name="sort">${options([['title','作品名順'],['collected','収録済み話数順'],['upcoming','放送が近い順']],view.sort)}</select></label></div>
           </section>

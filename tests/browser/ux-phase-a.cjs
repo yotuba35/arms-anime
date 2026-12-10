@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync('arms/web/app.js', 'utf8').split('const systemTheme=')[0];
+const vocab = fs.readFileSync('arms/web/vocab.js', 'utf8');
+const source = vocab + fs.readFileSync('arms/web/app.js', 'utf8').split('const systemTheme=')[0];
 const context = vm.createContext({document:{querySelector:()=>({})}, Intl});
 vm.runInContext(source, context);
 const run = expression => vm.runInContext(expression, context);

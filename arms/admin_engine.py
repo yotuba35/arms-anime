@@ -287,7 +287,7 @@ class Engine:
                 "works": policy["works"], "aliases": policy["aliases"], "episodes": policy["episodes"], "catalog": catalog,
                 "library_history": history, "library_episodes": library_episodes, "program_overviews": overviews,
                 "bookings": [{field: row.get(field) for field in
-                              ("program_id", "reserve_id", "name", "state", "integrity_verified", "ts_integrity_verified", "ts_bytes", "mp4_bytes", "qnap_worker")} | {"recording_state": axes(row)[0], "encoding_state": axes(row)[1]}
+                              ("program_id", "work_id", "identity", "reserve_id", "name", "state", "integrity_verified", "ts_integrity_verified", "ts_bytes", "mp4_bytes", "qnap_worker")} | {"recording_state": axes(row)[0], "encoding_state": axes(row)[1]}
                              for row in records],
                 "job": job, "audit": events}
 
