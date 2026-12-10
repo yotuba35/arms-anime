@@ -1,5 +1,6 @@
 """Collect read-only inputs and publish a complete scan to ARMs's SQLite database."""
 import fcntl
+import json
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
@@ -12,7 +13,10 @@ from .booking import blocked, entries as booking_entries
 from .channels import inventory as channel_inventory
 from .identity import CalendarMatcher, unresolved_reason
 from .inventory import link_recordings, scan_nas
-from .operation import Runtime, event, site, sync
+from .notices import observe_premieres
+from .program_content import observe as observe_program_content
+from .operation import Runtime, event, recording_plan, site, sync
+from .preferences import load_catalog, observe_catalog
 from .policy import WorkCatalog, load
 from .planner import assess, enrich_inventory, occupied_slots
 from .results import reconcile
@@ -20,6 +24,7 @@ from .recording_state import QUALITY_FAILURES, axes
 from .trial import fingerprint, shortlist, slot_for
 from .simulation import coverage, simulate
 from .sources import Calendar, Epg, JST, SourceError, jst
+from .storage import estimate, trend
 from .store import channel_policies, connect, copy_database, latest_channels, publish, save_channel_policy
 
 DEFAULT_EPG = "http://localhost:8888"
@@ -49,9 +54,10 @@ def scan(no_calendar=False, mode="dry-run"):
 
 def scan_engine(path, db, mode, no_calendar=False, selected=()):
     revision, policy = load(db)
+    policy["catalog"] = load_catalog(db)
     overrides = OVERRIDES.set(policy["settings"])
     try:
-        with httpx.Client(timeout=12, trust_env=False, headers={"User-Agent": f"ARMs/{VERSION}"}) as client:
+        with httpx.Client(timeout=12, trust_env=False, headers={"User-Agent": f"ARMs/{VERSION} (https://github.com/yotuba35/arms-anime)"}) as client:
             runtime = Runtime(path, mode)
             runtime.selected = selected
             runtime.policy_revision = revision
@@ -157,8 +163,25 @@ def collect(db, client, no_calendar=False, runtime=None, policy=None):
             elif quality == "deleted":
                 record["status"] = "unverified"
     decisions = assess(programs.values(), inventory, assets, reserves, matcher, channels, tuners, now_ms, channel_status)
+    if runtime:
+        with db:
+            observe_catalog(db, decisions, source_data[2], now.isoformat())
+            content_inventory = inventory
+            if not db.execute("SELECT 1 FROM program_content LIMIT 1").fetchone():
+                stored = {row["id"]: row for raw, in db.execute("SELECT metadata FROM recording_history")
+                          if (row := json.loads(raw)).get("id") is not None}
+                for row in inventory:
+                    prior = stored.get(row["id"], {})
+                    reused = {field: prior[field] for field in ("description", "extended")
+                              if not row.get(field) and prior.get(field)}
+                    stored[row["id"]] = row | reused
+                content_inventory = list(stored.values())
+            content_coverage = observe_program_content(db, decisions, programs, content_inventory, attempts,
+                                                       (policy or {}).get("aliases", {}))
+            observe_premieres(db, decisions, source_data, now)
     occupied = occupied_slots(inventory, reserves)
-    simulation = simulate(decisions, programs, occupied, tuners, channels)
+    simulation = (recording_plan(decisions, programs, occupied, tuners, channels, now_ms, attempts)
+                  if runtime else simulate(decisions, programs, occupied, tuners, channels))
     if runtime:
         # Exclude ledger-protected episodes from the Trial proposal in every mode.
         selectable = [row for row in decisions if row["decision"] in {"candidate", "alternative"}
@@ -222,8 +245,21 @@ def collect(db, client, no_calendar=False, runtime=None, policy=None):
         "calendar": {"disabled": no_calendar, **calendar.sources}, "warnings": warnings,
     }
     if runtime:
+        report["program_content_coverage"] = content_coverage
+        report["upcoming_reservations"] = [
+            {"reserve_id": row["id"], "name": row.get("name"),
+             "channel": channels.get(row["channelId"], {}).get("name"), "start": row["startAt"]}
+            for row in reserves if row["startAt"] >= now_ms and row in occupied
+        ]
+        ts_pending = sum(estimate(row["start_ms"], row["end_ms"])["workspace_and_output_bytes"]
+                         for row in attempts if axes(row)[1] in {"queued", "running"}
+                         and row.get("start_ms") and row.get("end_ms"))
+        future_bytes = sum(estimate(max(now_ms, row["startAt"]), row["endAt"])["required_bytes"]
+                           for row in occupied if row["endAt"] > now_ms)
+        report["storage_projection"] = {"additional_bytes": ts_pending + future_bytes}
+        report.update(trend(db, runtime, storage, now_ms, ts_pending + future_bytes))
         report.update(version=VERSION, policy_revision=getattr(runtime, "policy_revision", 0), storage=storage, encode_profile=trial.get("profile"), trial_plan=trial, trial_fingerprint=fingerprint(trial),
-                      booking=sync(db, epg, mirakurun, runtime, decisions, programs, channels, epg_version))
+                      booking=sync(db, epg, mirakurun, runtime, decisions, programs, channels, epg_version, simulation))
         report["owned_states"] = dict(Counter(row["state"] for row in booking_entries(db)))
     return {"run_id": publish(db, report, decisions, inventory, assets, channel_status.values()), **report}
 

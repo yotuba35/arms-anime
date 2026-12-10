@@ -20,15 +20,15 @@ Anime Recording & Media System is a self-hosted recording manager for EPGStation
 
 - EPG ingestion, episode identification, channel access policies, duplicate detection, and tuner conflict checks
 - Optional Syoboi Calendar matching with an EPG-only fallback
-- Six read-only web views with light and dark themes
+- Read-only recording views and an authenticated five-screen management UI with light and dark themes
 - Dry Run, explicitly approved Trial scheduling, and recording reconciliation. Booking writes are limited to EPGStation 2.10.0. Standard Compose runs Dry Run with Auto disabled.
 - Optional read-only NFS inventory and compatible QNAP queue observation
 
 ## Try the fictional demo
 
 ```sh
-docker build -t arms:0.2.3 .
-docker run --rm -p 127.0.0.1:8212:8080 arms:0.2.3 demo --host 0.0.0.0
+docker build -t arms:0.3.2 .
+docker run --rm -p 127.0.0.1:8212:8080 arms:0.3.2 demo --host 0.0.0.0
 ```
 
 Open [http://127.0.0.1:8212](http://127.0.0.1:8212). The Japanese UI uses a temporary fictional database and needs no upstream services.
@@ -94,6 +94,12 @@ Open the [management UI](http://127.0.0.1:8212/manage) to configure channel and 
 
 Recording and transcoding have separate statuses. A verified TS or transcoded file protects the episode from duplicate recording. A failed or canceled encode alone does not trigger a new recording.
 
+## Everyday recording management and Discord
+
+Home, Works, Recordings, Review, and Settings cover the recording preview, collection status, and work or series policies. Explicit work policies take precedence. Automatic preferences inherit applicable series, genre, and audience settings. Every candidate still has to satisfy access, subscription, storage, tuner, and deduplication checks.
+
+Discord is optional. You can configure premiere, recording, transcoding, storage, incident, and recovery notifications separately. Successful recordings and transcodes appear in the daily report when enabled. Immediate success notifications are off by default. Failures and alerts are sent after the next notification check. The daily report starts disabled and supports a local time and time zone. See the [Discord setup guide](docs/discord.md#english) for premieres, recording lists, health, alerts, and daily reports. The [v0.3.0 migration guide](docs/v0.3.0-migration.md#english) covers the database upgrade and rollback.
+
 ## Ideas for the future
 
 These ideas are still unimplemented and may change as the project evolves.
@@ -102,4 +108,12 @@ These ideas are still unimplemented and may change as the project evolves.
 - Known episode totals and external series metadata
 - Poster artwork in the library
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [First release notes](RELEASE-NOTES.md) · [MIT license](LICENSE)
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [v0.3.0 draft release notes](docs/v0.3.0-release-notes.md) · [First release notes](RELEASE-NOTES.md) · [MIT license](LICENSE)
+
+### Auto booking limits and worker monitoring
+
+In the management UI, configure the booking horizon, count, recording time and estimated TS per JST start date, total pending and running jobs, and minimum NAS free space. The initial limits are 24 hours, two recordings, 60 minutes, 20 GB, two queued or running jobs, and the greater of 500 GB or 15% total free space. Manual approvals and Auto share a budget backed by the ARMs booking ledger. Requests with uncertain outcomes still count. Existing reservations are protected from automatic cancellation.
+
+Add `compose.manage.monitor.yaml` to the management Compose stack and point `ARMS_WORKER_MONITOR_DIR` at the directory holding the worker status export. The running container must have read access. Mounting the directory read-only lets the engine see atomic replacements of `status.json`. Keep credentials outside this directory. Auto holds new reservations when monitoring is unavailable.
+
+The status contract contains a timezone-aware ISO 8601 `checked_at`, `worker` (healthy value `running`), Boolean `nfs`, `vaapi_device` and `ok`, an `errors` array, integer `queue.pending` and `queue.working`, and integer `free_bytes`. Update the report every minute. Reports older than three minutes are stale. The engine also verifies capacity against the NAS mount during booking preflight.

@@ -4,6 +4,7 @@ from datetime import datetime
 from dataclasses import replace
 
 from .identity import canonical_number, key, normalize, work_id
+from .preferences import resolution
 
 DEFAULT = {"settings": {}, "works": {}, "aliases": {}, "episodes": {}, "programs": {}, "titles": {}}
 
@@ -49,8 +50,7 @@ def decision(policy, program, identity, channel):
         return "broadcast_type_excluded"
     work = work_id(identity)
     episode = episode_key(work, identity.season, identity.episode)
-    included = policy["episodes"].get(episode, policy["works"].get(work, {}).get("included", True))
-    if not included:
+    if resolution(policy, identity, policy["episodes"].get(episode))[0] == "exclude":
         return "operator_scope_excluded"
     if settings.get("UNKNOWN_EPISODES") == "review" and not identity.episode:
         return "episode_number_review"

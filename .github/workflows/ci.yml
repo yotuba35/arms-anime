@@ -26,12 +26,28 @@ jobs:
           ARMS_EPG_URL: http://epgstation.test:8888
           ARMS_MIRAKURUN_URL: http://mirakurun.test:40772
         run: |
-          docker build --tag arms:0.2.3 .
-          test "$(docker run --rm --network none arms:0.2.3 --version)" = "ARMs 0.2.3"
+          docker build --tag arms:0.3.2 .
+          test "$(docker run --rm --network none arms:0.3.2 --version)" = "ARMs 0.3.2"
           docker compose config --quiet
+      - name: Verify Discord Gateway shutdown in the optional image
+        run: |
+          docker build --target discord --tag arms-discord-test .
+          docker run --detach --network none --init --name arms-discord-signal \
+            --volume "$PWD/tests/discord_gateway_fixture.py:/tmp/gateway_fixture.py:ro" \
+            --entrypoint python arms-discord-test /tmp/gateway_fixture.py
+          trap 'docker rm --force arms-discord-signal' EXIT
+          for attempt in {1..40}; do
+            if docker logs arms-discord-signal 2>&1 | grep -q "poller ready"; then break; fi
+            sleep .25
+          done
+          docker logs arms-discord-signal 2>&1 | grep -q "poller ready"
+          docker stop arms-discord-signal
+          test "$(docker inspect --format '{{.State.ExitCode}}' arms-discord-signal)" = 0
+          docker logs arms-discord-signal 2>&1 | grep -q "gateway close code 1000"
+          docker logs arms-discord-signal 2>&1 | grep -q "poller stopped"
       - name: Smoke test the isolated fictional demo
         run: |
-          docker run --detach --network none --name arms-demo arms:0.2.3 demo
+          docker run --detach --network none --name arms-demo arms:0.3.2 demo
           trap 'docker rm --force arms-demo' EXIT
           docker exec arms-demo python -c '
           import json, time, urllib.request

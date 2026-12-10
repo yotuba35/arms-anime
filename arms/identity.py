@@ -383,6 +383,16 @@ def work_id(identity):
     return f"syoboi:{identity.tid}" if identity.tid else f"epg:{identity.normalized_title}"
 
 
+def serialized_work_id(identity):
+    if identity.get("master_id"):
+        return identity["master_id"]
+    if identity.get("tid"):
+        return f"syoboi:{identity['tid']}"
+    if identity.get("normalized_title"):
+        return f"epg:{identity['normalized_title']}"
+    return None
+
+
 def same_episode(a, b, length_a, length_b):
     if (a.confidence == "low" or b.confidence == "low" or a.episode_conflict or b.episode_conflict
             or not a.episodes or set(a.episodes) != set(b.episodes) or a.bundled != b.bundled):

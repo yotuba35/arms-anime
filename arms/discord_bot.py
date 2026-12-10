@@ -1,0 +1,367 @@
+"""Optional Gateway client. All mutable state is held by the ARMs management API."""
+import asyncio
+import logging
+import re
+import signal
+from datetime import datetime
+from functools import wraps
+from pathlib import Path
+
+import httpx
+
+from .config import setting
+from .discord_api import COMMANDS
+from .discord_routes import configured_routes
+from .sources import JST
+
+LOG = logging.getLogger(__name__)
+CHOICES = {"series": "シリーズ録画", "priority": "優先録画", "first": "第1話だけ録画",
+           "ignore": "興味なし", "later": "あとで"}
+STATES = {"unanswered": "未回答", "excluded": "除外", "selected": "録画対象",
+          "eligible": "受信・契約条件を確認済み", "review": "受信・契約条件を確認待ち",
+          "excluded_reception": "受信対象外", "unknown": "受信未確認"}
+
+
+def date_text(value):
+    if not value:
+        return "放送予定未確認"
+    instant = datetime.fromtimestamp(value / 1000, JST) if isinstance(value, int) else datetime.fromisoformat(value)
+    return instant.astimezone(JST).strftime("%m/%d %H:%M")
+
+
+def gb(value):
+    return "未確認" if value is None else f"{value / 10**9:.1f} GB"
+
+
+def season_text(row):
+    source = "EPGで検知" if row["source"] == "epg" else "外部情報のみ"
+    channel = row.get("epg_channel") or row.get("channel") or "放送局未確認"
+    airing = row.get("epg_start") or row.get("start")
+    air_text = "EPG放送予定未確認" if source == "外部情報のみ" else "EPG放送枠あり"
+    reception = "受信対象外" if row["reception"] == "excluded" else STATES.get(row["reception"], "受信未確認")
+    label = STATES[row["state"]]
+    if row.get("scope") == "first" and row["state"] == "selected":
+        label += "（第1話だけ）"
+    return f'{row["title"]} · {label}\n{source} · {channel} {date_text(airing)} · {air_text} · {reception}'
+
+
+def listing(command, data):
+    status = data["status"]
+    if command in {"season", "new"}:
+        rows = [season_text(row) for row in data["rows"]]
+    elif command in {"today", "schedule"}:
+        rows = [f'{date_text(row["start"])} {row["name"]} {row.get("channel") or ""}'
+                + (f' · 録画 {row["record"] or "未確認"} · 変換 {row["encode"] or "未確認"}' if command == "today" else "")
+                for row in data["rows"]]
+    elif command == "favorite":
+        rows = [row["title"] for row in data["rows"]]
+    elif command == "storage":
+        storage = status["storage"]
+        rows = [f'空き {gb(storage["free"])} / 総容量 {gb(storage["capacity"])}',
+                f'予約・変換を見込んだ空き {gb(storage.get("projected_free"))}']
+    elif command == "queue":
+        monitor = status["safety"]["monitor"]
+        rows = [f'待機 {monitor.get("pending", "未確認")} · 変換中 {monitor.get("working", "未確認")}']
+    elif command == "status":
+        safety = status["safety"]
+        rows = [f'自動録画 {"オン" if safety["auto"] else "オフ"}',
+                f'新規予約 {safety["reason"] or "許可"}',
+                f'最終同期 {status["sync"] or "未確認"}',
+                f'ワーカー {safety["monitor"].get("worker") or "未確認"}']
+    else:
+        rows = [f"/{name} {label}" for name, label in data["help"].items()]
+    rows = rows or ["該当なし"]
+    return ("**" + data["label"] + "**\n" + "\n\n".join(line[:280] for line in rows))[:1900]
+
+
+def notification(item):
+    identifier, kind, data = item["id"], item["kind"], item["payload"]
+    if kind in {"premiere", "reminder", "continuation"}:
+        heading = {"premiere": "新作を検知しました", "reminder": "初回放送前の確認", "continuation": "お気に入り作品の続編"}[kind]
+        genre = data.get("genre") or "・".join(data.get("epg_genres") or ()) or "未確認"
+        overview = data.get("epg_overview")
+        if overview:
+            safe_text = re.sub(r"([\\*_~`|>\[\]()<>])", r"\\\1", overview)
+            summary = f'{data["epg_overview_label"]}（EPG）\n{safe_text}'
+        else:
+            summary = f'作品紹介\n{data["summary"]}' if data.get("summary") else "番組概要なし"
+        message = (f"**{heading}**\n{season_text(data)}\n"
+                   f'シーズン {data.get("season") or "未確認"} · 識別 {data["confidence"]}\n'
+                   f'ジャンル {genre} · 対象年齢 {data.get("age") or "未確認"}\n{summary}')
+    elif kind in {"daily", "test_daily"}:
+        lines = [f'{row["name"]} {row.get("episode") or ""} {row["channel"] or ""}' for row in data["recordings"]]
+        tomorrow = [f'{date_text(row["start"])} {row["name"]}' for row in data["upcoming"]]
+        message = (f'**録画レポート {data["date"]}**\n録画 {data["record_counts"]} · 変換 {data["encode_counts"]}\n'
+                   f'重複回避 {data["duplicate"] if data["duplicate"] is not None else "未確認"} · 容量増加 {gb(data["storage_growth"])}'
+                   f' · NAS空き {gb(data["health"]["storage"]["free"])}\n'
+                   f'安全制御 {data["health"]["safety"]["reason"] or "正常"}\n'
+                   + "\n".join(lines) + "\n**翌日の録画予定**\n" + "\n".join(tomorrow))
+        if kind == "test_daily":
+            message = "【テスト・架空データ】\n" + message
+    elif kind == "test":
+        message = "【テスト】ARMsからの配信確認"
+    elif kind == "result":
+        message = f'**{data["target"]}結果**\n{data["name"]} · {data["value"]} · {date_text(data["at"] * 1000)}'
+    else:
+        message = (f'**{data["target"]} {"復旧" if data["value"] == "ok" else data["value"]}**\n'
+                   f'{date_text(data["at"] * 1000)} · {data["impact"]}\n'
+                   f'安全制御 {data["safety"] or "正常"} · {data["check"]}')
+        if kind == "storage":
+            message += f'\n空き {gb(data["storage"]["free"])} · 予約を見込んだ空き {gb(data["storage"]["projected_free"])}'
+    bounded = message.encode("utf-16-le")[:3800].decode("utf-16-le", errors="ignore")
+    if bounded != message:
+        bounded = bounded[:-1] + "…"
+    payload = {"content": bounded + f"\n`arms:{identifier}`", "nonce": identifier,
+               "enforce_nonce": True, "allowed_mentions": {"parse": []}}
+    if kind in {"premiere", "reminder"}:
+        payload["components"] = [{"type": 1, "components": [
+            {"type": 2, "style": 4 if key == "ignore" else 2, "label": label, "custom_id": f"arms:{identifier}:{key}"}
+            for key, label in CHOICES.items()]}]
+    return payload
+
+
+async def deliver(api, discord, target, item):
+    status, message = "check", None
+    payload = notification(item)
+    channel = f'/channels/{target["channel"]}/messages'
+    try:
+        if item["reconcile"]:
+            history = await discord.get(channel, params={"limit": 100})
+            history.raise_for_status()
+            user = await discord.get("/users/@me")
+            user.raise_for_status()
+            message = next((row["id"] for row in history.json() if row["author"]["id"] == user.json()["id"] and
+                            row["content"].endswith(f'`arms:{item["id"]}`')), None)
+            status = "sent" if message else "manual"
+        else:
+            result = await discord.post(channel, json=payload)
+            if result.is_success:
+                status, message = "sent", result.json()["id"]
+            elif result.status_code == 429:
+                status = "retry"
+            elif result.status_code in {400, 401, 403, 404}:
+                status = "manual"
+    except (httpx.HTTPError, ValueError, KeyError):
+        LOG.warning("Discord delivery requires reconciliation")
+    receipt = await api.post("receipt", json=target | {"id": item["id"], "lease": item["lease"],
+                                                        "state": status, "message": message})
+    receipt.raise_for_status()
+
+
+class GatewayLifecycle:
+    """Stop accepting work, finish in-flight operations, then close the Gateway."""
+
+    def __init__(self, drain_timeout=5, close_timeout=3):
+        self.stopping = asyncio.Event()
+        self.tasks = set()
+        self.drain_timeout = drain_timeout
+        self.close_timeout = close_timeout
+
+    def track(self, handler):
+        @wraps(handler)
+        async def tracked(*args, **kwargs):
+            if self.stopping.is_set():
+                return
+            task = asyncio.current_task()
+            self.tasks.add(task)
+            try:
+                return await handler(*args, **kwargs)
+            finally:
+                self.tasks.discard(task)
+        return tracked
+
+    async def run(self, client, token):
+        loop = asyncio.get_running_loop()
+        signals = (signal.SIGTERM, signal.SIGINT)
+        for signum in signals:
+            loop.add_signal_handler(signum, self.stopping.set)
+        gateway = asyncio.create_task(client.start(token), name="discord-gateway")
+        stopping = asyncio.create_task(self.stopping.wait())
+        try:
+            await asyncio.wait((gateway, stopping), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            self.stopping.set()
+            stopping.cancel()
+            if self.tasks:
+                _, overdue = await asyncio.wait(self.tasks.copy(), timeout=self.drain_timeout)
+                for task in overdue:
+                    task.cancel()
+                # A cancelled delivery leaves its lease in SQLite. A new worker reconciles
+                # ambiguous sends against Discord history before it considers a retry.
+                await asyncio.gather(*overdue, return_exceptions=True)
+            if not gateway.done() and not client.is_ready():
+                gateway.cancel()
+                await asyncio.gather(gateway, return_exceptions=True)
+            try:
+                await asyncio.wait_for(client.close(), timeout=self.close_timeout)
+            except TimeoutError:
+                LOG.warning("Discord Gateway close timed out")
+            finally:
+                if not gateway.done():
+                    gateway.cancel()
+                await asyncio.gather(gateway, stopping, return_exceptions=True)
+                for signum in signals:
+                    loop.remove_signal_handler(signum)
+        if not gateway.cancelled():
+            # Surface connection or login failures so the supervisor can restart the bot.
+            gateway.result()
+
+
+async def main():
+    import discord
+    from discord import app_commands
+
+    token = Path(setting("DISCORD_BOT_TOKEN_FILE")).read_text(encoding="utf-8").strip()
+    secret = Path(setting("DISCORD_API_SECRET_FILE")).read_text(encoding="utf-8").strip()
+    base = setting("DISCORD_API", "http://engine:8080").rstrip("/") + "/internal/discord/"
+    routes = configured_routes()
+    target = {"guild": routes.guild, "channel": routes.poll_channel}
+    if not token or len(secret) < 32:
+        raise ValueError("Incomplete Discord configuration")
+    guild = discord.Object(id=int(routes.guild))
+    intents = discord.Intents.none()
+    intents.guilds = True
+    mentions = discord.AllowedMentions.none()
+    lifecycle = GatewayLifecycle()
+
+    async with (
+        httpx.AsyncClient(base_url=base, headers={"Authorization": "Bearer " + secret}, timeout=12, trust_env=False) as api,
+        httpx.AsyncClient(base_url="https://discord.com/api/v10", headers={"Authorization": "Bot " + token,
+                          "User-Agent": "DiscordBot (https://github.com/yotuba35/arms-anime, 0.3.0)"},
+                          timeout=12, trust_env=False) as remote,
+    ):
+        def actor(interaction):
+            return {"guild": str(interaction.guild_id), "channel": str(interaction.channel_id),
+                    "user": str(interaction.user.id)}
+
+        def allowed(interaction, channels=None):
+            identity = actor(interaction)
+            return routes.permits(identity["guild"], identity["channel"], identity["user"],
+                                  channels if channels is not None else routes.command_channels)
+
+        @lifecycle.track
+        async def pulse():
+            while not lifecycle.stopping.is_set():
+                try:
+                    result = await api.post("lease", json=target)
+                    result.raise_for_status()
+                    if item := result.json()["item"]:
+                        destination = item["destination"]
+                        if not routes.permits(destination["guild"], destination["channel"], None, routes.delivery_channels):
+                            raise ValueError("Discord delivery destination does not match bot configuration")
+                        await deliver(api, remote, destination, item)
+                except (httpx.HTTPError, KeyError, ValueError):
+                    LOG.warning("ARMs notification poll failed")
+                try:
+                    await asyncio.wait_for(lifecycle.stopping.wait(), timeout=20)
+                except TimeoutError:
+                    pass
+
+        async def show(interaction, command, page=0, snapshot=None):
+            if not allowed(interaction):
+                await interaction.response.send_message("この場所またはユーザーには操作権限がありません。", ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True, thinking=interaction.type != discord.InteractionType.component)
+            try:
+                result = await api.post("query", json=actor(interaction) | {"command": command, "page": page,
+                                                                            "snapshot": snapshot})
+                if result.status_code == 409:
+                    await interaction.followup.send("一覧が更新されました。コマンドを再実行してください。", ephemeral=True)
+                    return
+                result.raise_for_status()
+                data = result.json()
+            except (httpx.HTTPError, ValueError):
+                await interaction.followup.send("現在ARMsに接続できません。", ephemeral=True)
+                return
+            view = discord.ui.View(timeout=None)
+            if command in {"pause", "resume"}:
+                view.add_item(discord.ui.Button(label="確認して実行",
+                                                custom_id=f'arms-auto:{command}:{data["revision"]}'))
+                await interaction.followup.send(f'自動録画の{COMMANDS[command].split("の")[-1]}を実行しますか？',
+                                                ephemeral=True, view=view)
+                return
+            for offset, label in ((-1, "前へ"), (1, "次へ")):
+                if (offset < 0 and page > 0) or (offset > 0 and data["more"]):
+                    view.add_item(discord.ui.Button(label=label, custom_id=f'arms-page:{command}:{page + offset}:{data["snapshot"]}'))
+            if interaction.type == discord.InteractionType.component:
+                await interaction.edit_original_response(content=listing(command, data), view=view, allowed_mentions=mentions)
+            else:
+                await interaction.followup.send(listing(command, data), ephemeral=True, view=view, allowed_mentions=mentions)
+
+        class Gateway(discord.Client):
+            async def setup_hook(self):
+                await tree.sync(guild=guild)
+            async def on_ready(self):
+                if not lifecycle.stopping.is_set() and not hasattr(self, "poller"):
+                    self.poller = asyncio.create_task(pulse(), name="discord-notification-poller")
+
+            @lifecycle.track
+            async def on_interaction(self, interaction):
+                if interaction.type != discord.InteractionType.component:
+                    return
+                custom = (interaction.data or {}).get("custom_id", "")
+                fields = custom.split(":")
+                if len(fields) == 4 and fields[0] == "arms-page" and fields[1] in COMMANDS and fields[2].isdigit():
+                    await show(interaction, fields[1], int(fields[2]), fields[3])
+                    return
+                if len(fields) == 3 and fields[0] == "arms-auto" and fields[1] in {"pause", "resume"} and fields[2].isdigit():
+                    if not allowed(interaction):
+                        await interaction.response.send_message("操作権限がありません。", ephemeral=True)
+                        return
+                    await interaction.response.defer(ephemeral=True, thinking=True)
+                    try:
+                        result = await api.post("autocontrol", json=actor(interaction) | {
+                            "revision": int(fields[2]), "action": fields[1], "interaction": str(interaction.id)})
+                        message = "自動録画の設定を変更しました。" if result.is_success else "現在の状態では変更できません。"
+                    except httpx.HTTPError:
+                        message = "現在ARMsに接続できません。"
+                    await interaction.followup.send(message, ephemeral=True)
+                    return
+                if len(fields) != 3 or fields[0] != "arms" or fields[2] not in CHOICES:
+                    return
+                if not allowed(interaction, routes.choice_channels):
+                    await interaction.response.send_message("操作権限がありません。", ephemeral=True)
+                    return
+                await interaction.response.defer(ephemeral=True, thinking=True)
+                try:
+                    result = await api.post("choice", json=actor(interaction) | {"notice": fields[1], "action": fields[2],
+                                                                                "interaction": str(interaction.id)})
+                    message = ("録画方針を保存しました。" if result.is_success else
+                               "保存できませんでした。Webの確認画面から現在の方針を確認してください。")
+                except httpx.HTTPError:
+                    message = "現在ARMsに接続できません。"
+                await interaction.followup.send(message, ephemeral=True)
+
+        client = Gateway(intents=intents, allowed_mentions=mentions)
+        tree = app_commands.CommandTree(client)
+
+        def add(name, description):
+            @lifecycle.track
+            async def handler(interaction: discord.Interaction):
+                await show(interaction, name)
+            tree.add_command(app_commands.Command(name=name, description=description, callback=handler), guild=guild)
+
+        for name, description in COMMANDS.items():
+            add(name, description)
+        if routes.test_only and setting("DISCORD_ALLOW_TEST") == "1":
+            @lifecycle.track
+            async def test(interaction: discord.Interaction, daily: bool = False):
+                if not allowed(interaction, {routes.test}):
+                    await interaction.response.send_message("試験用チャンネルを確認してください。", ephemeral=True)
+                    return
+                await interaction.response.defer(ephemeral=True, thinking=True)
+                payload = actor(interaction) | {"interaction": str(interaction.id), "variant": "daily" if daily else "ping"}
+                try:
+                    result = await api.post("test-notice", json=payload)
+                    result.raise_for_status()
+                    message = "架空データの試験通知をキューに登録しました。"
+                except httpx.HTTPError:
+                    message = "試験通知を登録できませんでした。"
+                await interaction.followup.send(message, ephemeral=True)
+            tree.add_command(app_commands.Command(name="test", description="隔離環境の配信試験", callback=test), guild=guild)
+
+        await lifecycle.run(client, token)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

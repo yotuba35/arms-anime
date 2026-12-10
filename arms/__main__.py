@@ -32,6 +32,11 @@ def arguments():
     report_args.add_argument("--details", action="store_true")
     backup_args = sub.add_parser("backup", help="Copy the ARMs database to a new path")
     backup_args.add_argument("target")
+    metadata = sub.add_parser("metadata", help="Link one catalog edition to a verified Wikidata item")
+    metadata.add_argument("work")
+    metadata.add_argument("wikidata")
+    metadata.add_argument("year", type=int)
+    metadata.add_argument("--refresh", action="store_true")
     sub.add_parser("channels", help="Read channel observations from the latest scan")
     channel = sub.add_parser("set-channel", help="Back up and change an ARMs-only channel setting")
     channel.add_argument("id", type=int)
@@ -93,6 +98,9 @@ def main():
             print(encode(latest(db_path, args.details)))
         elif args.command == "backup":
             copy_database(db_path, args.target)
+        elif args.command == "metadata":
+            from .metadata import import_metadata
+            print(encode(import_metadata(args.work, args.wikidata, args.year, args.refresh)))
         elif args.command == "channels":
             print(encode(latest_channels(db_path)))
         elif args.command == "set-channel":

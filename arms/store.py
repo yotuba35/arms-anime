@@ -4,6 +4,10 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from .preferences import SCHEMA as CATALOG_SCHEMA
+from .notices import SCHEMA as NOTICES_SCHEMA
+from .program_content import SCHEMA as PROGRAM_CONTENT_SCHEMA
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS admin_config (
     id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL
@@ -67,6 +71,22 @@ def connect(path, readonly=False):
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=FULL")
             db.executescript(SCHEMA)
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                db.executescript("BEGIN IMMEDIATE;\n" + CATALOG_SCHEMA + "\nPRAGMA user_version=1; COMMIT;")
+            if version < 2:
+                db.executescript("BEGIN IMMEDIATE;\n" + NOTICES_SCHEMA + "\nPRAGMA user_version=2; COMMIT;")
+            if version < 3:
+                db.executescript("BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS storage_samples ("
+                                 "day TEXT PRIMARY KEY,total INTEGER NOT NULL,used INTEGER NOT NULL,observed INTEGER NOT NULL);"
+                                 "PRAGMA user_version=3; COMMIT;")
+            if version < 4:
+                db.executescript("BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS notification_destinations ("
+                                 "id TEXT PRIMARY KEY REFERENCES notification_outbox(id),"
+                                 "guild TEXT NOT NULL, channel TEXT NOT NULL);"
+                                 "PRAGMA user_version=4; COMMIT;")
+            if version < 5:
+                db.executescript("BEGIN IMMEDIATE;\n" + PROGRAM_CONTENT_SCHEMA + "\nPRAGMA user_version=5; COMMIT;")
         yield db
 
 

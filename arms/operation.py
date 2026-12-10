@@ -10,6 +10,8 @@ from .booking import BookingAPI, TRIAL_LIMIT, WriteError, blocked, entries, owns
 from .identity import key
 from .planner import conflict, occupied_slots, overlap
 from .recording_state import QUALITY_FAILURES, axes
+from .safety import limits, observe, quota
+from .simulation import simulate
 from .sources import SourceError
 from .storage import GIB, check, estimate, has_capacity
 from .trial import MIN_LEAD, fingerprint, padded, slot_for, trial_allowed
@@ -47,6 +49,10 @@ class Runtime:
     def storage(self):
         if self.nas is None:
             return {"ok": False, "reason": "storage_not_configured", "minimum_free_bytes": self.minimum}
+        if self.mode in {"auto", "manual"}:
+            policy = limits()
+            minimum = max(self.minimum, policy["AUTO_MIN_FREE_GB"] * 10**9)
+            return check(self.nas, minimum, self.export, percent=policy["AUTO_MIN_FREE_PERCENT"])
         return check(self.nas, self.minimum, self.export)
 
 
@@ -110,6 +116,33 @@ def options_for(db, runtime, epg, rows, programs):
     return sorted(groups.values(), key=lambda group: (len(group), group[0]["start_ms"])), None
 
 
+
+def recording_plan(rows, programs, occupied, tuners, channels, now, attempts):
+    policy = limits()
+
+    def slot(row):
+        program = programs[row["program_id"]]
+        return {"start_ms": program["startAt"], "end_ms": program["endAt"]}
+
+    def eligible(row):
+        identity = row["identity"]
+        if row["classification"] != "anime" or identity["bundled"] or (
+                identity["confidence"] == "low" and setting("UNKNOWN_EPISODES") != "allow"):
+            return "identity_requires_review"
+        if row.get("access", {}).get("eligibility") != "eligible":
+            return "channel_unavailable"
+        if slot(row)["start_ms"] < now + MIN_LEAD:
+            return "too_close_to_start"
+        if blocked(slot_for(row, programs[row["program_id"]]), attempts):
+            return "existing_episode"
+        return quota(slot(row), now, attempts, policy)
+
+    def within_budget(row, selected):
+        return quota(slot(row), now, attempts + [slot(other) for other in selected], policy)
+
+    return simulate(rows, {pid: padded(row) for pid, row in programs.items()},
+                    [padded(row) for row in occupied], tuners, channels, eligible, within_budget)
+
 def preflight(epg, mirakurun, runtime, slot, observed, rows, programs, channels, now, failed_ids=()):
     current = epg.read(f"schedules/detail/{slot['program_id']}", isHalfWidth="false")
     if (current["id"], current["channelId"], current["startAt"], current["endAt"], key(current["name"])) != (
@@ -153,7 +186,7 @@ def preflight(epg, mirakurun, runtime, slot, observed, rows, programs, channels,
     return None
 
 
-def sync(db, epg, mirakurun, runtime, rows, programs, channels, version):
+def sync(db, epg, mirakurun, runtime, rows, programs, channels, version, plan=None):
     attempts = entries(db)
     result = {"mode": runtime.mode, "trial_used": sum(row["mode"] == "trial" for row in attempts),
               "trial_limit": TRIAL_LIMIT, "submitted": [], "skipped": {}}
@@ -163,6 +196,16 @@ def sync(db, epg, mirakurun, runtime, rows, programs, channels, version):
     options, error = options_for(db, runtime, epg, rows, programs)
     if error:
         return result | {"gate": error}
+    safety = limits() if runtime.mode in {"auto", "manual"} else None
+    if runtime.mode == "auto" and setting("DISCORD_PAUSED") is True:
+        return result | {"gate": "discord_paused"}
+    if runtime.mode == "auto" and (reason := observe(safety, utc_ms())["reason"]):
+        return result | {"gate": reason}
+    if runtime.mode == "auto" and plan is not None:
+        assessed = {row["program_id"]: row for row in rows}
+        options = [[slot_for(assessed[pid], programs[pid]) for pid in (primary, *plan["fallback"][primary])]
+                   for primary in plan["selected"]]
+        result["skipped"].update(plan["held"])
     config = epg.read("config")
     profile = encode_profile()
     if recording_root() not in config.get("recorded", []) or (profile and profile not in config.get("encode", [])):
@@ -193,6 +236,9 @@ def sync(db, epg, mirakurun, runtime, rows, programs, channels, version):
             if source["access"]["eligibility"] != "eligible" or blocked(slot, attempts):
                 result["skipped"][pid] = "access_or_existing_episode"
                 continue
+            if safety and (reason := quota(slot, now, attempts, safety)):
+                result["skipped"][pid] = reason
+                continue
             try:
                 reason = preflight(epg, mirakurun, runtime, slot, programs[pid], current_rows, programs, channels, now, failed_ids)
             except SourceError as exc:
@@ -205,8 +251,18 @@ def sync(db, epg, mirakurun, runtime, rows, programs, channels, version):
                 continue
             if runtime.stopped or slot["start_ms"] < utc_ms() + MIN_LEAD:
                 return result | {"gate": "emergency_stop_or_lead_expired"}
-            entry = submit(db, api, slot | {"site": site(epg)}, runtime.mode, now,
-                           can_submit=lambda: not runtime.stopped and slot["start_ms"] >= utc_ms() + MIN_LEAD)
+            gate = None
+
+            def can_submit():
+                nonlocal gate
+                current_time = utc_ms()
+                if runtime.stopped or slot["start_ms"] < current_time + MIN_LEAD:
+                    gate = "emergency_stop_or_lead_expired"
+                elif runtime.mode == "auto":
+                    gate = observe(safety, current_time)["reason"]
+                return gate is None
+
+            entry = submit(db, api, slot | {"site": site(epg)}, runtime.mode, now, can_submit=can_submit)
             if entry is None:
                 return result | {"gate": "trial_limit"}
             attempts.append(entry)
@@ -217,7 +273,7 @@ def sync(db, epg, mirakurun, runtime, rows, programs, channels, version):
             if entry["state"] == "uncertain":
                 return result | {"gate": "uncertain_post"}
             if entry["state"] == "cancelled":
-                return result | {"gate": "emergency_stop_or_lead_expired"}
+                return result | {"gate": gate or "emergency_stop_or_lead_expired"}
             break
     return result
 

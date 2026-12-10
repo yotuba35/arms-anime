@@ -1,7 +1,7 @@
 name: arms-manager
 services:
   engine:
-    image: arms:0.2.3-media
+    image: arms:0.3.0-media
     build:
       context: .
       target: media

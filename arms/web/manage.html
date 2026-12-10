@@ -4,27 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>録画設定 · ARMs</title>
+  <title>ARMs · 録画管理</title>
   <link rel="icon" type="image/svg+xml" href="/ui/assets/favicon.svg">
   <link rel="stylesheet" href="/ui/assets/style.css">
   <link rel="stylesheet" href="/ui/assets/manage.css">
+  <link rel="stylesheet" href="/ui/assets/manage-library.css">
+  <script src="/ui/assets/manage-library.js" defer></script>
   <script src="/ui/assets/manage.js" defer></script>
 </head>
 <body>
   <div class="manage-shell">
     <header class="manage-header">
-      <a class="brand-mark" href="/" aria-label="ARMs ダッシュボード"></a>
-      <a href="/">録画状況へ</a>
+      <a class="brand-mark" href="/manage" aria-label="ARMs ダッシュボード"></a>
+      <button id="theme" class="control" type="button">テーマ</button>
       <button id="logout" class="control" type="button" hidden>ログアウト</button>
     </header>
     <main>
-      <h1>録画設定</h1>
+      <h1 id="manage-title">ARMs</h1>
       <p id="manage-message" role="status" aria-live="polite"></p>
-      <nav id="manage-tabs" class="manage-tabs" aria-label="録画設定" hidden>
-        <button type="button" data-tab="monitor">運用</button>
-        <button type="button" data-tab="recordings">録画候補・結果</button>
-        <button type="button" data-tab="library">作品・話数</button>
-        <button type="button" data-tab="channels">チャンネル</button>
+      <nav id="manage-tabs" class="manage-tabs" aria-label="メインメニュー" hidden>
+        <button type="button" data-tab="monitor">ホーム</button>
+        <button type="button" data-tab="library">作品</button>
+        <button type="button" data-tab="recordings">録画</button>
+        <button type="button" data-tab="review">確認</button>
         <button type="button" data-tab="settings">設定</button>
       </nav>
       <section id="manage-content" aria-label="設定内容"></section>

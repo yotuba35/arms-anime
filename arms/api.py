@@ -1,5 +1,6 @@
 """Local read-only access to the latest completed ARMs scan."""
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -8,6 +9,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .admin_api import router as admin_router
+from .admin_engine import config_view
+from .sources import JST
+from .discord_api import router as discord_router
 from .config import OVERRIDES, VERSION, setting
 from .service import data_dir
 from .store import connect, latest, latest_channels
@@ -30,6 +34,25 @@ def health():
     return {"status": "ok", "mode": "dry_run"}
 
 
+@app.get("/health/recorder", include_in_schema=False)
+def recorder_health(request: Request):
+    management = getattr(request.app.state, "management", None)
+    if not management:
+        raise HTTPException(404)
+    engine, _ = management
+    try:
+        with connect(engine.path, readonly=True) as db:
+            _, policy = load(db)
+            report = db.execute("SELECT created FROM dry_runs ORDER BY id DESC LIMIT 1").fetchone()
+        interval = int(config_view(policy)["SCAN_INTERVAL"])
+        age = (datetime.now(JST) - datetime.fromisoformat(report[0])).total_seconds() if report else None
+        fresh = age is not None and 0 <= age <= interval * 2 + 120
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        fresh = False
+    return JSONResponse({"status": "ok" if fresh else "stale"}, status_code=200 if fresh else 503,
+                        headers={"Cache-Control": "no-store"})
+
+
 @app.get("/dry-run")
 def dry_run(details: bool = False):
     try:
@@ -50,7 +73,14 @@ def channels():
 
 
 @app.get("/", include_in_schema=False)
-def home():
+def home(request: Request):
+    if getattr(request.app.state, "management", None):
+        return management_page(request)
+    return overview()
+
+
+@app.get("/overview", include_in_schema=False)
+def overview():
     return FileResponse(WEB / "index.html", headers=UI_HEADERS)
 
 
@@ -98,6 +128,7 @@ def management_page(request: Request):
 
 
 app.include_router(admin_router)
+app.include_router(discord_router)
 
 
 @app.exception_handler(RequestValidationError)

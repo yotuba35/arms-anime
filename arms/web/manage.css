@@ -24,3 +24,15 @@
 .manage-panel,.manage-form,.manage-table{grid-template-columns:minmax(0,1fr);min-width:0;overflow-wrap:anywhere}
 .manage-tabs{max-width:100%;min-width:0}
 @media(max-width:550px){.manage-actions>button{min-width:0;white-space:normal}}
+.manage-state{font-size:1.6rem;margin:0}
+.manage-header button{margin-left:0}
+.manage-shell details>summary{cursor:pointer;padding:12px}
+.manage-shell details .manage-panel{margin:10px}
+@media(max-width:640px){
+  .manage-shell main{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+  .manage-shell .manage-tabs{position:fixed;z-index:3;inset:auto 0 0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));margin:0;gap:0;padding:4px 0 env(safe-area-inset-bottom);background:var(--panel);border-top:1px solid var(--line)}
+  .manage-tabs button{min-height:48px;padding:4px;border-color:transparent;background:transparent}
+}
+.manage-home{display:grid;align-items:start;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.manage-home .manage-panel{margin:0}
+@media(max-width:760px){.manage-home{grid-template-columns:minmax(0,1fr)}}

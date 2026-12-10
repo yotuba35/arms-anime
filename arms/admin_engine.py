@@ -6,17 +6,22 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Annotated, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .booking import entries, update_entry
-from .config import OVERRIDES, setting
-from .identity import canonical_number, key
+from .config import OVERRIDES, VERSION, setting
+from .identity import canonical_number, key, serialized_work_id
+from .notices import NOTIFICATION_DEFAULTS, season_rows, storage_status
 from .operation import Runtime, cancel_future, stop, utc_ms
 from .recording_state import axes, retry_allowed
+from .safety import DEFAULTS as SAFETY_DEFAULTS, jst_date, limits, observe, usage
 from .policy import episode_key, load
+from .preferences import load_catalog
+from .program_content import summaries as program_summaries
 from .service import DEFAULT_EPG, DEFAULT_MIRAKURUN, scan_engine, scan_lock
 from .sources import Epg, JST, SourceError
 from .store import channel_policies, connect, encode
@@ -27,7 +32,11 @@ FIELDS = {
     "EPG_URL": DEFAULT_EPG, "MIRAKURUN_URL": DEFAULT_MIRAKURUN, "SCAN_INTERVAL": 900,
     "ENCODE_PROFILE": "", "NAS": "", "NAS_EXPORT": "", "MIN_FREE_GIB": 20, "RETAIN_TS": True,
     "DUPLICATES": "balanced", "UNKNOWN_EPISODES": "review-auto", "RERUNS": "include",
-    "NEW_ONLY": False, "CHANNEL_TYPES": ["GR", "BS", "CS"], "MODE": "dry-run",
+    "DISCORD_PAUSED": False, "DISCORD_DAILY_ENABLED": False, "DISCORD_DAILY_TIME": "20:00",
+    "DISCORD_TIMEZONE": "Asia/Tokyo", "DISCORD_EXTERNAL_ALERTS": "",
+    "SEASON_REMINDER": True, "STORAGE_WARNING_PERCENT": 20, "STORAGE_CAUTION_PERCENT": 30,
+    **NOTIFICATION_DEFAULTS,
+    "NEW_ONLY": False, "CHANNEL_TYPES": ["GR", "BS", "CS"], "MODE": "dry-run", **SAFETY_DEFAULTS,
 }
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
 ProgramIDs = Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=1, max_length=100)]
@@ -45,6 +54,25 @@ class Settings(Input):
     ENCODE_PROFILE: Annotated[str, Field(max_length=160)] | None = None
     SCAN_INTERVAL: Annotated[int, Field(ge=60, le=86400)] | None = None
     MIN_FREE_GIB: Annotated[int, Field(ge=1, le=100000)] | None = None
+    AUTO_HORIZON_HOURS: Annotated[int, Field(ge=1, le=168)] | None = None
+    AUTO_DAILY_COUNT: Annotated[int, Field(ge=1, le=1000)] | None = None
+    AUTO_DAILY_MINUTES: Annotated[int, Field(ge=1, le=1440)] | None = None
+    AUTO_DAILY_TS_GB: Annotated[int, Field(ge=1, le=100000)] | None = None
+    AUTO_QUEUE_LIMIT: Annotated[int, Field(ge=1, le=1000)] | None = None
+    AUTO_MIN_FREE_GB: Annotated[int, Field(ge=1, le=100000)] | None = None
+    AUTO_MIN_FREE_PERCENT: Annotated[int, Field(ge=1, le=99)] | None = None
+    DISCORD_NOTIFY_PREMIERES: bool | None = None
+    DISCORD_NOTIFY_SUCCESS: bool | None = None
+    DISCORD_NOTIFY_FAILURE: bool | None = None
+    DISCORD_NOTIFY_STORAGE: bool | None = None
+    DISCORD_NOTIFY_INCIDENT: bool | None = None
+    DISCORD_NOTIFY_RECOVERY: bool | None = None
+    DISCORD_DAILY_ENABLED: bool | None = None
+    DISCORD_DAILY_TIME: Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")] | None = None
+    DISCORD_TIMEZONE: Text | None = None
+    SEASON_REMINDER: bool | None = None
+    STORAGE_WARNING_PERCENT: Annotated[int, Field(ge=1, le=99)] | None = None
+    STORAGE_CAUTION_PERCENT: Annotated[int, Field(ge=1, le=99)] | None = None
     RETAIN_TS: bool | None = None
     DUPLICATES: Literal["balanced", "strict"] | None = None
     UNKNOWN_EPISODES: Literal["review-auto", "review", "allow"] | None = None
@@ -55,7 +83,8 @@ class Settings(Input):
 
 class Command(Input):
     operation: Literal["dry-run", "sync", "mode", "start", "stop", "settings", "channels",
-                       "work", "episode", "correct", "merge", "split", "approve", "cancel", "retry", "mark-deleted"]
+                       "work", "episode", "correct", "merge", "split", "approve", "cancel", "retry", "mark-deleted",
+                       "preference", "preferences", "series", "attribute", "classify"]
     revision: int = Field(ge=0)
     run: int | None = Field(default=None, gt=0)
     ids: ProgramIDs | None = None
@@ -66,12 +95,18 @@ class Command(Input):
     viewing: Literal["unknown", "confirmed", "failed"] | None = None
     included: bool | None = None
     work: Text | None = None
+    works: Annotated[list[Text], Field(min_length=1, max_length=100)] | None = None
     target: Text | None = None
     title: Text | None = None
     season: Text | None = None
     episode: Text | None = None
     subtitle: Text | None = None
     reuse: bool = False
+    preference: Literal["favorite", "priority", "record", "automatic", "low", "exclude"] | None = None
+    scope: Literal["all", "first"] | None = None
+    kind: Literal["genre", "age"] | None = None
+    evidence: Text | None = None
+    interest: Literal["priority", "normal", "exclude"] | None = None
 
 
 class Conflict(SourceError):
@@ -93,14 +128,59 @@ def rows_for(db, run):
 def config_view(policy):
     values = {}
     for name, default in FIELDS.items():
-        fallback = setting(name, default) if name not in {"MODE", "RETAIN_TS", "NEW_ONLY", "CHANNEL_TYPES"} else default
-        values[name] = policy["settings"].get(name, fallback)
+        fallback = setting(name, default) if name not in {"MODE", "CHANNEL_TYPES", "STORAGE_WARNING_PERCENT", "STORAGE_CAUTION_PERCENT"} and not isinstance(default, bool) else default
+        values[name] = fallback if name == "DISCORD_EXTERNAL_ALERTS" else policy["settings"].get(name, fallback)
     return values
 
 
 def audit(db, action, detail):
     db.execute("INSERT INTO admin_audit(created,action,detail) VALUES (?,?,?)",
                (datetime.now(JST).isoformat(), action, encode(detail)))
+
+
+def library_history(db, policy, records, known_works):
+    by_recorded_id = {row["recorded_id"]: row for row in records if row.get("recorded_id") is not None}
+    aliases = policy["aliases"]
+    out = []
+    for raw, in db.execute("SELECT metadata FROM recording_history"):
+        row = json.loads(raw)
+        identity = row.get("identity") or {}
+        work = serialized_work_id(identity)
+        work = aliases.get(work, work)
+        owned = by_recorded_id.get(row.get("id"))
+        if work not in known_works:
+            if not owned or row.get("programId") is None or owned.get("program_id") != row["programId"]:
+                continue
+            booked = owned.get("identity") or {}
+            booked_work = serialized_work_id(booked)
+            if booked_work:
+                work = aliases.get(booked_work, booked_work)
+                identity = booked
+        if not work:
+            continue
+        episode = identity.get("episode") if identity.get("confidence") in {"high", "medium"} and not (
+            identity.get("episode_conflict") or identity.get("bundled")) else None
+        out.append({"work": work, "title": identity.get("title") or row.get("name"),
+                    "name": row.get("name"), "channel": row.get("channel"), "start": row.get("startAt"),
+                    "episode": episode, "season": identity.get("season"), "subtitle": identity.get("subtitle"),
+                    "status": row.get("recording_state") or row.get("status"), "encoding": row.get("encoding_state"),
+                    "editable": work in known_works or owned is not None})
+    return out
+
+
+def require_catalog_works(db, policy, ids):
+    catalog = {work for work, in db.execute(
+        f"SELECT id FROM catalog_works WHERE id IN ({','.join('?' for _ in ids)})", ids)}
+    missing = set(ids) - catalog
+    if not missing:
+        return
+    sources = {work: policy["works"][work].get("title") for work in missing & policy["works"].keys()}
+    if missing - sources.keys():
+        sources.update({row["work"]: row["title"] for row in library_history(db, policy, entries(db), set())
+                        if row["work"] in missing and row["editable"] and row["work"] not in sources})
+    require(missing <= sources.keys(), "一覧を読み直して対象の作品を選び直してください")
+    db.executemany("INSERT INTO catalog_works(id,title) VALUES (?,?)",
+                   [(work, title or work) for work, title in sources.items()])
 
 
 def validate_settings(values):
@@ -144,7 +224,21 @@ class Engine:
             channels = [json.loads(raw) for (raw,) in db.execute(
                 "SELECT assessment FROM channel_assessments WHERE run_id=? ORDER BY channel_id", (run,))]
             policies = channel_policies(db)
+            catalog = load_catalog(db)
+            library_episodes = [{"work": policy["aliases"].get(work, work), "season": season,
+                                 "number": episode, "subtitle": subtitle}
+                                for work, season, episode, subtitle in db.execute(
+                                    "SELECT work_id,season,episode,subtitle FROM catalog_episodes")]
+            season = season_rows(db, utc_ms() // 1000, catalog, policy)
             records = entries(db)
+            known_works = catalog["works"].keys() | policy["works"].keys() | {
+                row["work_id"] for row in broadcasts if row["classification"] == "anime"}
+            history = library_history(db, policy, records, known_works)
+            overviews = {}
+            for work, overview in program_summaries(db, datetime.now(JST).isoformat()).items():
+                canonical = policy["aliases"].get(work, work)
+                if canonical in known_works:
+                    overviews[canonical] = {"ambiguous": True} if canonical in overviews else overview
             events = [{"at": date, "action": action, "detail": json.loads(detail)} for date, action, detail in db.execute(
                 "SELECT created,action,detail FROM admin_audit ORDER BY id DESC LIMIT 30")]
         with self.guard:
@@ -153,14 +247,45 @@ class Engine:
                            if row["state"] == "reserved" and row.get("start_ms", 0) >= utc_ms()),
                           key=lambda row: row["start_ms"])
         next_recording = {field: upcoming[0].get(field) for field in ("name", "channel", "start_at")} if upcoming else None
-        return {"revision": revision, "run": run, "last_sync": reports.get("generated_at"),
+        known = [row for row in reports.get("upcoming_reservations", ()) if row["start"] >= utc_ms()]
+        if known:
+            first = min(known, key=lambda row: row["start"])
+            if not upcoming or first["start"] < upcoming[0]["start_ms"]:
+                next_recording = first | {"start_at": datetime.fromtimestamp(first["start"] / 1000, JST).isoformat()}
+        now = utc_ms()
+        settings = config_view(policy)
+        stopped = (self.root / "STOP_BOOKING").exists()
+        auto = settings["MODE"] == "auto" and setting("ENABLE_AUTO") == "1"
+        context = OVERRIDES.set(policy["settings"])
+        try:
+            thresholds = limits()
+            monitor = observe(thresholds, now)
+        finally:
+            OVERRIDES.reset(context)
+        time_used = usage(records)
+        date = jst_date(now)
+        days = {day: time_used.get(day, {"count": 0, "duration_ms": 0, "ts_bytes": 0})
+                for day in sorted(set(time_used) | {date}) if day >= date}
+        reason = ("emergency_stop" if stopped else "auto_disabled" if not auto else
+                  "discord_paused" if settings["DISCORD_PAUSED"] else monitor["reason"])
+        health = storage_status(reports, monitor, thresholds, settings)
+        if not reason:
+            if not health.get("floor") or not reports.get("storage", {}).get("ok"):
+                reason = "storage_unavailable_or_low"
+            elif health["free"] < health["floor"]:
+                reason = "storage_low"
+        return {"version": VERSION, "revision": revision, "run": run, "last_sync": reports.get("generated_at"),
                 "next_recording": next_recording,
-                "synced_revision": reports.get("policy_revision", 0), "settings": config_view(policy), "stopped": (self.root / "STOP_BOOKING").exists(),
+                "season": season, "storage_health": health,
+                "synced_revision": reports.get("policy_revision", 0), "settings": settings, "stopped": stopped,
+                "auto_safety": {"enabled": auto, "reason": reason, "limits": thresholds, "days": days,
+                                "monitor": monitor, "last_booking": reports.get("booking", {})},
                 "can_book": setting("ADMIN_ALLOW_BOOKING") == "1", "can_auto": setting("ENABLE_AUTO") == "1",
                 "channels": [row | {"policy": policies.get(row["id"], {})} for row in channels],
                 "broadcasts": [row for row in broadcasts if row["classification"] in {"anime", "unknown"}
                                and row["decision"] != "started_or_past"],
-                "works": policy["works"], "aliases": policy["aliases"], "episodes": policy["episodes"],
+                "works": policy["works"], "aliases": policy["aliases"], "episodes": policy["episodes"], "catalog": catalog,
+                "library_history": history, "library_episodes": library_episodes, "program_overviews": overviews,
                 "bookings": [{field: row.get(field) for field in
                               ("program_id", "reserve_id", "name", "state", "integrity_verified", "ts_integrity_verified", "ts_bytes", "mp4_bytes", "qnap_worker")} | {"recording_state": axes(row)[0], "encoding_state": axes(row)[1]}
                              for row in records],
@@ -270,6 +395,9 @@ class Engine:
     def persist(db, cmd, revision, policy):
         db.execute("INSERT OR REPLACE INTO admin_config VALUES(1,?,?)", (revision + 1, encode(policy)))
         audit(db, cmd.operation, {"revision": revision + 1, "ids": cmd.ids,
+                                  "work": cmd.work, "works": cmd.works, "target": cmd.target, "preference": cmd.preference,
+                                  "scope": cmd.scope, "attribute": cmd.title if cmd.kind else None,
+                                  "interest": cmd.interest, "evidence": cmd.evidence,
                                   "fields": list(cmd.settings.model_dump(exclude_none=True)) if cmd.settings else []})
 
     def apply(self, db, policy, cmd):
@@ -283,6 +411,7 @@ class Engine:
                 require(setting("ENABLE_AUTO") == "1", "ホストでAutoが無効です")
             policy["settings"]["MODE"] = mode
             if action == "start":
+                policy["settings"]["DISCORD_PAUSED"] = False
                 require(setting("ADMIN_ALLOW_BOOKING") == "1", "ホストで予約操作が無効です")
                 (self.root / "STOP_BOOKING").unlink(missing_ok=True)
             return
@@ -290,6 +419,15 @@ class Engine:
             values = cmd.settings.model_dump(exclude_none=True) if cmd.settings else {}
             require(values, "変更する設定を入力してください")
             validate_settings(values)
+            effective = config_view(policy) | values
+            require(effective["STORAGE_CAUTION_PERCENT"] >= effective["STORAGE_WARNING_PERCENT"], "容量の注意・警告・安全停止の順序を確認してください")
+            if "DISCORD_TIMEZONE" in values:
+                try:
+                    ZoneInfo(values["DISCORD_TIMEZONE"])
+                except (ValueError, ZoneInfoNotFoundError):
+                    raise SourceError("IANAタイムゾーンを指定してください") from None
+            if values.get("DISCORD_DAILY_ENABLED"):
+                require(setting("DISCORD_ALLOW_DAILY") == "1", "ホストで定期通知が無効です")
             policy["settings"].update(values)
             return
         if action == "channels":
@@ -318,13 +456,55 @@ class Engine:
                 require(entry and retry_allowed(entry), "録画品質に問題のある結果だけ再収集できます")
                 update_entry(db, entry, utc_ms(), "failed", "operator_requested_recollection")
             return
+        if action in {"preference", "preferences"}:
+            ids = list(dict.fromkeys(cmd.works or ())) if action == "preferences" else ([cmd.work] if cmd.work else [])
+            require(ids and cmd.preference, "作品と録画方針を指定してください")
+            require_catalog_works(db, policy, ids)
+            scope = cmd.scope if action == "preferences" else cmd.scope or "all"
+            db.executemany("UPDATE catalog_works SET policy=?, scope=COALESCE(?,scope,'all'), generation=generation+1 WHERE id=?",
+                           [(cmd.preference, scope, work) for work in ids])
+            return
+        if action in {"series", "attribute", "classify"}:
+            if action == "attribute":
+                require(cmd.kind and cmd.title and cmd.interest, "属性と方針を指定してください")
+                db.execute("INSERT INTO attribute_preferences VALUES (?,?,?) ON CONFLICT(kind,value) "
+                           "DO UPDATE SET policy=excluded.policy", (cmd.kind, cmd.title, cmd.interest))
+                return
+            require(cmd.work, "作品を指定してください")
+            require_catalog_works(db, policy, [cmd.work])
+            if action == "classify":
+                require(cmd.kind and cmd.title and cmd.evidence, "分類と確認根拠を指定してください")
+                row = db.execute("SELECT payload FROM catalog_observations WHERE work_id=? AND source='operator'",
+                                 (cmd.work,)).fetchone()
+                facts = json.loads(row[0])["facts"] if row else []
+                facts = [fact for fact in facts if not (fact["kind"] == cmd.kind and
+                         (cmd.kind == "age" or fact["value"] == cmd.title))]
+                facts.append({"kind": cmd.kind, "value": cmd.title, "confidence": "high", "evidence": cmd.evidence})
+                db.execute("INSERT INTO catalog_observations VALUES (?,'operator',?,?) ON CONFLICT(work_id,source) "
+                           "DO UPDATE SET payload=excluded.payload,updated=excluded.updated",
+                           (cmd.work, encode({"facts": facts}), datetime.now(JST).isoformat()))
+                return
+            require((cmd.title or cmd.target) and cmd.preference, "シリーズ名と方針を指定してください")
+            series = cmd.target or f"series:{uuid.uuid4().hex}"
+            if cmd.target:
+                require(db.execute("SELECT 1 FROM catalog_series WHERE id=?", (series,)).fetchone(),
+                        "シリーズを選択してください")
+            db.execute("INSERT OR IGNORE INTO catalog_series VALUES (?,?)", (series, cmd.title or series))
+            db.execute("INSERT INTO series_preferences VALUES (?,?) ON CONFLICT(series_id) "
+                       "DO UPDATE SET policy=excluded.policy", (series, cmd.preference))
+            db.execute("UPDATE catalog_works SET series_id=?,generation=generation+1 WHERE id=?", (series, cmd.work))
+            return
         self.edit_catalog(db, policy, cmd)
 
     @staticmethod
     def edit_catalog(db, policy, cmd):
-        rows = rows_for(db, cmd.run)
-        known = {row["work_id"] for row in rows.values()} | policy["works"].keys()
         action = cmd.operation
+        rows = rows_for(db, cmd.run) if cmd.run is not None or action in {"correct", "split"} else {}
+        known = ({row["work_id"] for row in rows.values()} | policy["works"].keys()
+                 | {work for work, in db.execute("SELECT id FROM catalog_works")})
+        if action in {"work", "episode", "merge"} and cmd.work and cmd.work not in known:
+            require_catalog_works(db, policy, [cmd.work])
+            known.add(cmd.work)
         if action in {"work", "episode", "merge"}:
             require(cmd.work in known, "現在の作品を選択してください")
         if action == "work":
@@ -332,6 +512,8 @@ class Engine:
             work = policy["works"].setdefault(cmd.work, {})
             if cmd.included is not None:
                 work["included"] = cmd.included
+                db.execute("UPDATE catalog_works SET policy=?,scope='all',generation=generation+1 WHERE id=?",
+                           ("record" if cmd.included else "exclude", cmd.work))
             if cmd.title:
                 work["title"] = cmd.title
         elif action == "episode":
@@ -345,6 +527,10 @@ class Engine:
                 if target == cmd.work:
                     policy["aliases"][alias] = cmd.target
             policy["aliases"][cmd.work] = cmd.target
+            db.execute("UPDATE catalog_works AS target SET policy=COALESCE(target.policy, source.policy),"
+                       "scope=CASE WHEN target.policy IS NULL THEN source.scope ELSE target.scope END,"
+                       "series_id=COALESCE(target.series_id,source.series_id),generation=target.generation+1 "
+                       "FROM catalog_works AS source WHERE target.id=? AND source.id=?", (cmd.target, cmd.work))
             if policy["works"].get(cmd.work, {}).get("included") is False:
                 policy["works"].setdefault(cmd.target, {})["included"] = False
             for signature, included in list(policy["episodes"].items()):

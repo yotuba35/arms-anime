@@ -3,6 +3,7 @@ import json
 import sqlite3
 import time
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -19,7 +20,18 @@ def jst(ms):
 
 
 class SourceError(RuntimeError):
-    pass
+    def __init__(self, message, *, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def retry_delay(value):
+    if not value:
+        return None
+    try:
+        return max(0, int(value)) if value.isdigit() else max(0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 def get(client, url, **params):
@@ -27,7 +39,8 @@ def get(client, url, **params):
         response = client.get(url, params=params, follow_redirects=False)
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
-        raise SourceError(f"HTTP {exc.response.status_code}") from None
+        raise SourceError(f"HTTP {exc.response.status_code}",
+                          retry_after=retry_delay(exc.response.headers.get("Retry-After"))) from None
     except httpx.RequestError as exc:
         raise SourceError(type(exc).__name__) from None
     return response
@@ -92,7 +105,8 @@ class Calendar:
         if entry and now - entry[0] < ttl:
             self.sources["cache"] += 1
             return json.loads(entry[1])
-        if self.suspended:
+        cooldown = self.db.execute("SELECT attempted FROM calendar_access WHERE id=2").fetchone()
+        if self.suspended or cooldown and cooldown[0] > now:
             return self.fallback(entry, now, ttl)
         # Keep the interval across processes and failed requests as well.
         last = self.db.execute("SELECT attempted FROM calendar_access WHERE id=1").fetchone()
@@ -110,11 +124,19 @@ class Calendar:
                 raise SourceError("missing XML item list")
             items = [{child.tag: child.text or "" for child in item} for item in root.iter(node)]
         except (SourceError, ElementTree.ParseError, DefusedXmlException) as exc:
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO calendar_access VALUES (1,?)", (time.time(),))
             self.sources["errors"].append({"command": command, "message": str(exc), "request": params.get("Range")})
+            if str(exc) in ("HTTP 429", "HTTP 403"):
+                wait = getattr(exc, "retry_after", None)
+                with self.db:
+                    self.db.execute("INSERT OR REPLACE INTO calendar_access VALUES (2,?)",
+                                    (time.time() + max(60, wait or 0),))
             if str(exc) in ("HTTP 429", "HTTP 403") or len(self.sources["errors"]) >= 3:
                 self.suspended = True
             return self.fallback(entry, now, ttl)
         with self.db:
+            self.db.execute("INSERT OR REPLACE INTO calendar_access VALUES (1,?)", (time.time(),))
             self.db.execute("INSERT OR REPLACE INTO calendar_cache VALUES (?, ?, ?)",
                             (key, time.time(), json.dumps(items, ensure_ascii=False)))
         self.sources["network"] += 1
@@ -156,6 +178,6 @@ class Calendar:
         titles = {}
         for index in range(0, len(ids), 100):
             for row in self.lookup("TitleLookup", "TitleItem", 86400,
-                                   TID=",".join(ids[index:index + 100]), Fields="TID,Title,ShortTitle,Cat,FirstYear"):
+                                   TID=",".join(ids[index:index + 100]), Fields="TID,Title,ShortTitle,Cat,FirstYear,FirstMonth"):
                 titles[row["TID"]] = row
         return channels, list(broadcasts.values()), titles

@@ -1,0 +1,49 @@
+# Opt-in overlay for compose.manage.yaml. Do not place local IDs or token files in Git.
+services:
+  engine:
+    environment:
+      ARMS_DISCORD_API_SECRET_FILE: /run/secrets/discord_api
+      ARMS_DISCORD_GUILD: "${ARMS_DISCORD_GUILD:?Set the allowed Discord server ID}"
+      ARMS_DISCORD_CHANNEL: "${ARMS_DISCORD_CHANNEL:-}"
+      ARMS_DISCORD_OPERATIONS_CHANNEL: "${ARMS_DISCORD_OPERATIONS_CHANNEL:-}"
+      ARMS_DISCORD_PREMIERE_CHANNEL: "${ARMS_DISCORD_PREMIERE_CHANNEL:-}"
+      ARMS_DISCORD_REPORT_CHANNEL: "${ARMS_DISCORD_REPORT_CHANNEL:-}"
+      ARMS_DISCORD_WARNING_CHANNEL: "${ARMS_DISCORD_WARNING_CHANNEL:-}"
+      ARMS_DISCORD_TEST_CHANNEL: "${ARMS_DISCORD_TEST_CHANNEL:-}"
+      ARMS_DISCORD_TEST_ONLY: "${ARMS_DISCORD_TEST_ONLY:-0}"
+      ARMS_DISCORD_ALLOW_TEST: "${ARMS_DISCORD_ALLOW_TEST:-0}"
+      ARMS_DISCORD_USERS: "${ARMS_DISCORD_USERS:?Set allowed Discord user IDs}"
+      ARMS_DISCORD_EXTERNAL_ALERTS: "${ARMS_DISCORD_EXTERNAL_ALERTS:-}"
+      ARMS_DISCORD_ALLOW_DAILY: "${ARMS_DISCORD_ALLOW_DAILY:-0}"
+    secrets:
+      - discord_api
+  discord:
+    profiles: [discord]
+    build:
+      context: .
+      target: discord
+    image: arms:0.3.0-discord
+    init: true
+    restart: unless-stopped
+    environment:
+      ARMS_DISCORD_API_SECRET_FILE: /run/secrets/discord_api
+      ARMS_DISCORD_BOT_TOKEN_FILE: /run/secrets/discord_bot
+      ARMS_DISCORD_GUILD: "${ARMS_DISCORD_GUILD:?Set the allowed Discord server ID}"
+      ARMS_DISCORD_CHANNEL: "${ARMS_DISCORD_CHANNEL:-}"
+      ARMS_DISCORD_OPERATIONS_CHANNEL: "${ARMS_DISCORD_OPERATIONS_CHANNEL:-}"
+      ARMS_DISCORD_PREMIERE_CHANNEL: "${ARMS_DISCORD_PREMIERE_CHANNEL:-}"
+      ARMS_DISCORD_REPORT_CHANNEL: "${ARMS_DISCORD_REPORT_CHANNEL:-}"
+      ARMS_DISCORD_WARNING_CHANNEL: "${ARMS_DISCORD_WARNING_CHANNEL:-}"
+      ARMS_DISCORD_TEST_CHANNEL: "${ARMS_DISCORD_TEST_CHANNEL:-}"
+      ARMS_DISCORD_TEST_ONLY: "${ARMS_DISCORD_TEST_ONLY:-0}"
+      ARMS_DISCORD_ALLOW_TEST: "${ARMS_DISCORD_ALLOW_TEST:-0}"
+      ARMS_DISCORD_USERS: "${ARMS_DISCORD_USERS:?Set allowed Discord user IDs}"
+    secrets:
+      - discord_api
+      - discord_bot
+    depends_on: [engine]
+secrets:
+  discord_api:
+    file: "${ARMS_DISCORD_API_SECRET_PATH:?Set the API secret file path}"
+  discord_bot:
+    file: "${ARMS_DISCORD_BOT_TOKEN_PATH:?Set the Bot Token file path}"

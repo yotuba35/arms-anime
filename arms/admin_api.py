@@ -7,12 +7,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from .admin_engine import Command, Conflict, Engine, Input, audit
 from .config import setting
+from .policy import load
+from .program_content import details as program_details
 from .service import data_dir
 from .sources import SourceError
 from .store import connect
@@ -150,6 +152,19 @@ def logout(request: Request):
 def state(request: Request):
     engine, _, _ = context(request)
     return response(engine.snapshot())
+
+
+@router.get("/work-content")
+def work_content(request: Request, work: str = Query(min_length=1, max_length=300),
+                 offset: int = Query(default=0, ge=0, le=100_000)):
+    engine, _, _ = context(request)
+    with connect(engine.path, readonly=True) as db:
+        db.execute("BEGIN")
+        _, policy = load(db)
+        aliases = policy["aliases"]
+        target = aliases.get(work, work)
+        works = [target, *(key for key, canonical in aliases.items() if canonical == target)]
+        return response(program_details(db, works, offset))
 
 
 @router.post("/command")

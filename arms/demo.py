@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from .config import VERSION
 from .identity import key
 from .sources import JST
+from .preferences import observe_catalog
 from .store import connect, encode, publish
 
 
@@ -18,8 +19,8 @@ def seed(directory):
         start = now + delta
         end = start + timedelta(minutes=30)
         return {
-            "program_id": pid, "name": f"{title} #{episode}" if episode else title,
-            "channel": channel_names[station], "channel_id": station,
+            "program_id": pid, "work_id": "epg:" + key(title), "name": f"{title} #{episode}" if episode else title,
+            "channel": channel_names[station], "channel_id": station, "channel_type": "GR" if station == 1 else "BS",
             "start_at": start.isoformat(), "end_at": end.isoformat(),
             "classification": "anime", "decision": decision,
             "identity": {
@@ -50,7 +51,7 @@ def seed(directory):
     }]
     channels = [
         {"id": cid, "name": name, "reception": "unknown" if cid == 3 else "available",
-         "subscription": "unknown" if cid == 3 else "free", "channel_type": "GR" if cid == 1 else "BS",
+         "subscription": "unknown" if cid == 3 else "free", "type": "GR" if cid == 1 else "BS", "channel_type": "GR" if cid == 1 else "BS",
          "evidence": ["架空デモ用のチャンネル"]}
         for cid, name in channel_names.items()
     ]
@@ -58,7 +59,7 @@ def seed(directory):
         "phase": "2", "version": VERSION, "mode": "dry_run", "generated_at": now.isoformat(),
         "works": 3, "duplicate_avoidance": 2, "unresolved": 1,
         "calendar": {"disabled": True}, "warnings": ["架空データを表示しています。"],
-        "storage": {"reason": "demo", "free_bytes": 840 * 1024**3, "minimum_free_bytes": 20 * 1024**3},
+        "storage": {"reason": "demo", "free_bytes": 840 * 1024**3, "minimum_free_bytes": 20 * 1024**3, "total_bytes": 4 * 10**12},
     }
     def slot(row):
         return row | {
@@ -75,6 +76,7 @@ def seed(directory):
         completed = slot(rows[0]) | {"token": "demo-past", "state": "completed", "recorded_id": 501}
         scheduled = primary | {"token": "demo-future", "state": "reserved", "reserve_id": 701}
         with db:
+            observe_catalog(db, rows, {}, now.isoformat())
             db.execute("INSERT INTO arm_control VALUES (1, ?)", (encode(plan),))
             db.executemany("INSERT INTO arm_attempts VALUES (?, 'trial', ?)", [
                 (attempt["token"], encode(attempt)) for attempt in (completed, scheduled)

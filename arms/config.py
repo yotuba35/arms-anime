@@ -2,7 +2,7 @@
 import os
 from contextvars import ContextVar
 
-VERSION = "0.2.3"
+VERSION = "0.3.2"
 OVERRIDES = ContextVar("arms_settings", default={})
 
 

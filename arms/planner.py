@@ -1,4 +1,5 @@
 """Describe possible recordings and contention without creating reservations."""
+import re
 from collections import Counter, defaultdict
 from dataclasses import asdict
 
@@ -52,9 +53,9 @@ def enrich_inventory(records, assets, calendar, channels):
             asset_links[recorded_id].append(asset)
     for record in records:
         linked = asset_links[record["id"]]
-        identity, _, evidence = identify(record, channels.get(record.get("channelId"), {}).get("name", ""), calendar)
-        record.update(identity=asdict(identity), evidence=evidence, status=record_status(record, linked),
-                      file_paths=[asset["path"] for asset in linked], _identity=identity)
+        identity, classification, evidence = identify(record, channels.get(record.get("channelId"), {}).get("name", ""), calendar)
+        record.update(channel=channels.get(record.get("channelId"), {}).get("name"), identity=asdict(identity), evidence=evidence, status=record_status(record, linked),
+                      file_paths=[asset["path"] for asset in linked], _identity=identity, classification=classification)
         for asset in linked:
             asset.update(identity=asdict(identity), evidence=evidence)
             if identity.tid and identity.episode or identity.episode and identity.subtitle:
@@ -106,7 +107,8 @@ def occupied_slots(records, reserves):
 
 
 def assess(programs, records, assets, reserves, calendar, channels, tuners, now, channel_status=None):
-    from .policy import decision as operator_decision
+    from .policy import decision as operator_decision, episode_key
+    from .preferences import RANK, resolution
 
     policy = getattr(calendar, "policy", None)
     rows, future_anime = [], []
@@ -133,6 +135,8 @@ def assess(programs, records, assets, reserves, calendar, channels, tuners, now,
             "is_free": program.get("isFree"), "classification": classification, "identity": asdict(identity),
             "evidence": evidence, "work_id": work_id(identity), "decision": classification,
         }
+        assessment["explicit_premiere"] = (program.get("isNew") is True or bool(
+            re.search(r"(?:\[新\]|【新】|［新］)", program["name"])))
         if channel_status is not None:
             assessment["access"] = broadcast_access(program, channel_status[program["channelId"]])
         rows.append(assessment)
@@ -141,6 +145,10 @@ def assess(programs, records, assets, reserves, calendar, channels, tuners, now,
         if program["startAt"] <= now:
             assessment["decision"] = "started_or_past"
             continue
+        if policy:
+            explicit = policy["episodes"].get(episode_key(work_id(identity), identity.season, identity.episode))
+            preference, why = resolution(policy, identity, explicit)
+            assessment["preference"] = {"value": preference, "reason": why, "rank": RANK.get(preference, 5)}
         if policy and (reason := operator_decision(policy, program, identity, channel["channelType"])):
             assessment["decision"] = "operator_review" if reason == "episode_number_review" else "operator_excluded"
             evidence.append(reason)

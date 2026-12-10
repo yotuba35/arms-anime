@@ -23,4 +23,12 @@ USER 10001:10001
 ENTRYPOINT ["python", "-m", "pytest"]
 CMD ["-q", "-p", "no:cacheprovider"]
 
+FROM base AS discord
+COPY requirements-discord.txt ./
+USER root
+RUN pip install --no-cache-dir -r requirements-discord.txt
+USER 10001:10001
+ENTRYPOINT ["python", "-m", "arms.discord_bot"]
+CMD []
+
 FROM base AS runtime

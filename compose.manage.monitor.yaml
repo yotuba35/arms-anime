@@ -1,0 +1,11 @@
+services:
+  engine:
+    environment:
+      ARMS_WORKER_MONITOR_FILE: /worker-monitor/status.json
+    volumes:
+      - type: bind
+        source: "${ARMS_WORKER_MONITOR_DIR:?Set ARMS_WORKER_MONITOR_DIR}"
+        target: /worker-monitor
+        read_only: true
+        bind:
+          create_host_path: false

@@ -103,7 +103,7 @@ def submit(db, api, slot, mode, now, can_submit=lambda: True):
     if entry is None:
         return None
     if not can_submit():
-        save(db, entry, now, "cancelled", "stop_observed_before_post")
+        save(db, entry, now, "cancelled", "stop_observed_before_post", reservation_post_skipped=True)
         return entry
     try:
         reserve = api.create(entry)

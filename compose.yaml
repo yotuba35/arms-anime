@@ -1,7 +1,7 @@
 name: arms-anime
 services:
   scanner:
-    image: arms:0.2.3
+    image: arms:0.3.0
     build: .
     command: ["daemon", "--mode", "dry-run"]
     environment:
@@ -19,7 +19,7 @@ services:
       - arms-data:/data
       - ui-snapshot:/snapshot
   ui:
-    image: arms:0.2.3
+    image: arms:0.3.0
     command: ["serve", "--host", "0.0.0.0"]
     environment:
       ARMS_DATA: /snapshot/current

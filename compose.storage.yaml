@@ -1,6 +1,6 @@
 services:
   scanner:
-    image: arms:0.2.3-media
+    image: arms:0.3.0-media
     build:
       target: media
     environment:
