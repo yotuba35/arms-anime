@@ -213,3 +213,18 @@ def test_authenticated_api_merge_unmerge_and_immediate_refresh(engine, monkeypat
             state = (await client.get("/admin/state")).json()
             assert len(state["duplicate_candidates"]) == 1 and len(state["catalog"]["works"]) == 2
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("source,target,first,second,recommended", [
+    ("epg:a", "syoboi:1", "長い作品タイトル", "長い作品タイトル", True),
+    ("syoboi:1", "syoboi:2", "長い作品タイトル", "長い作品タイトル", False),
+    ("syoboi:1", "syoboi:2", "長い作品タイトル", "長い作品タイトル 2期", False),
+    ("epg:a", "syoboi:1", "長い作品タイトル", "長い作品タイトル 2期", False),
+    ("manual:a", "syoboi:1", "長い作品タイトル", "長い作品タイトル", False),
+    ("epg:a", "epg:b", "長い作品タイトル", "長い作品タイトル", False),
+])
+def test_recommend_only_exact_epg_to_syoboi(source, target, first, second, recommended):
+    catalog = {"works": {source: {"title": first}, target: {"title": second}}}
+    pair, = duplicate_candidates(catalog, [], [], [])
+    assert pair["recommended"] is recommended
+    assert pair["exact"] is (key(first) == key(second))

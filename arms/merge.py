@@ -97,5 +97,6 @@ def duplicate_candidates(catalog, broadcasts, history, episodes):
         source, target = (b, a) if a["id"].startswith("syoboi:") and not b["id"].startswith("syoboi:") else (a, b)
         candidates.append({"source": summary(source), "target": summary(target),
                            "reason": "同名" if exact else "類似名（別作品・続編の可能性あり）",
-                           "similarity": round(similarity, 3), "recommended": target["id"].startswith("syoboi:")})
+                           "similarity": round(similarity, 3), "exact": exact,
+                           "recommended": exact and source["id"].startswith("epg:") and target["id"].startswith("syoboi:")})
     return sorted(candidates, key=lambda r: (-r["similarity"], r["target"]["title"]))

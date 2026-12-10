@@ -266,6 +266,16 @@ function settings() {
 }
 
 const bool = value => value === 'true';
+async function mergeWork(work, target, candidate = false) {
+  const pair = state.duplicate_candidates?.find(row => row.source.id === work && row.target.id === target);
+  const recommended = candidate && work.startsWith('epg:') && target.startsWith('syoboi:') &&
+    pair?.recommended === true && pair.exact === true;
+  const reverse = work.startsWith('syoboi:') && !target.startsWith('syoboi:');
+  const question = recommended ? '' :
+    `${reverse ? '警告：しょぼいカレンダーから逆方向に統合します。' : ''}続編・別クール・別作品の可能性があります。話数が衝突すると録り逃しにつながります。統合先の明示方針を優先して統合しますか？`;
+  return await send('merge', {work, target}, question);
+}
+
 async function send(operation, fields = {}, question = '') {
   if (question && !window.confirm(question)) return;
   await api('command', {operation, revision:state.revision, ...(state.run ? {run:state.run} : {}), ...fields});
@@ -338,10 +348,7 @@ content.addEventListener('submit', async event => {
         for (const key of ['title','season','episode','subtitle','target']) if (get(key)) fields[key] = get(key);
         return await send(values.has('split') ? 'split' : 'correct', fields, '放送枠の識別情報を修正しますか？');
       }
-      case 'merge': {
-        const reverse = get('work').startsWith('syoboi:') && !get('target').startsWith('syoboi:');
-        return await send('merge',{work:get('work'),target:get('target')}, reverse ? '警告：しょぼいカレンダーの作品から逆方向に統合します。統合先の明示方針を優先します。続けますか？' : (values.has('candidate') ? undefined : 'この作品を統合しますか？'));
-      }
+      case 'merge': return await mergeWork(get('work'), get('target'), values.has('candidate'));
       case 'unmerge': return await send('unmerge',{work:get('work')},'統合を取り消しますか？統合後に統合先へ追加した情報や設定は統合先に残ります。');
       case 'preference': return await send('preference',{work:get('work'),preference:get('preference'),scope:get('scope')});
       case 'series': return await send('series',{work:get('work'),...(get('target') ? {target:get('target')} : {title:get('title')}),preference:get('preference')});
