@@ -12,14 +12,16 @@ from pydantic import Field
 
 from .admin_api import response
 from .admin_engine import Command, Engine, Input, audit, config_view
-from .booking import entries
+from .booking import ACTIVE, entries
 from .config import OVERRIDES, setting
 from .discord_routes import configured_routes
 from .discord_vocab import policy_text
-from .notices import (ACTIONS, acknowledge, airing_timestamp, discard_disabled_notices, enqueue, lease, materialize_premieres, materialize_status, report_due,
-                      season_rows, storage_status)
+from .notices import (ACTIONS, acknowledge, airing_timestamp, broadcast_day_end, conflict_key, discard_disabled_notices, enqueue, lease,
+                      materialize_conflicts, materialize_morning, materialize_premieres, materialize_status, morning_items,
+                      report_due, season_rows, storage_status)
 from .operation import utc_ms
-from .policy import load
+from .identity import serialized_work_id
+from .policy import episode_key, load
 from .preferences import load_catalog
 from .recording_state import axes
 from .safety import limits, observe
@@ -57,6 +59,18 @@ class Choice(Actor):
     notice: str = Field(pattern=r"^[a-f0-9]{24}$")
 
 
+class Cancel(Actor):
+    interaction: Snowflake
+    notice: str = Field(pattern=r"^[a-f0-9]{24}$")
+    index: int = Field(ge=0, lt=25)
+
+
+class ConflictAnswer(Actor):
+    interaction: Snowflake
+    notice: str = Field(pattern=r"^[a-f0-9]{24}$")
+    answer: Literal["a", "b", "both"]
+
+
 class AutoControl(Actor):
     action: Literal["pause", "resume"]
     interaction: Snowflake
@@ -92,7 +106,7 @@ def permitted(request, target, role="command"):
         routes = configured_routes()
     except ValueError:
         raise HTTPException(503) from None
-    channels = {"command": routes.command_channels, "choice": routes.choice_channels,
+    channels = {"command": routes.command_channels, "choice": routes.choice_channels, "cancel": routes.cancel_channels,
                 "poll": {routes.poll_channel}, "receipt": routes.delivery_channels, "test": {routes.test}}[role]
     if not routes.permits(target.guild, target.channel, getattr(target, "user", None), channels):
         raise HTTPException(403)
@@ -294,6 +308,157 @@ def choice(request: Request, cmd: Choice):
     return response({"status": "applied", "title": fresh["title"], "action": cmd.action})
 
 
+def daily_allowed_morning(settings):
+    return bool(settings["DISCORD_MORNING_ENABLED"]) and setting("DISCORD_ALLOW_DAILY") == "1"
+
+
+def refresh_conflicts(db, run, report, policy, settings, status, now):
+    """Queue new conflict questions, and withdraw unsent ones that are answered, stale or switched off."""
+    pairs = (report.get("simulation") or {}).get("contentions", ())
+    wanted = sorted({pid for pair in pairs for pid in (pair["displaced"], pair["keeper"], pair.get("fallback")) if pid})
+    # Read only the broadcasts being asked about; this runs on every 20 s poll.
+    rows = {pid: json.loads(raw) for pid, raw in db.execute(
+        f"SELECT program_id,assessment FROM broadcasts WHERE run_id=? AND program_id IN ({','.join('?' * len(wanted))})",
+        (run, *wanted))} if run and wanted else {}
+    live = {conflict_key(pair["displaced"], pair["keeper"]) for pair in pairs}
+    answered = set(policy.get("conflicts") or {})
+    for identifier, raw in db.execute("SELECT id,payload FROM notification_outbox "
+                                      "WHERE kind='conflict' AND state='pending'").fetchall():
+        notice = json.loads(raw)
+        gone = status["fresh"] and notice["key"] not in live
+        if (notice["key"] in answered or notice["a"]["start"] <= now * 1000 or gone
+                or not settings["DISCORD_NOTIFY_CONFLICT"]):
+            db.execute("UPDATE notification_outbox SET state='obsolete' WHERE id=?", (identifier,))
+    if status["fresh"]:
+        materialize_conflicts(db, report, rows, policy, now, settings)
+
+
+CANCEL_REASONS = (
+    ("emergency stop", "新規予約が停止されていないため"),
+    ("owned scheduled state", "ARMsの予約済み状態ではないため"),
+    ("unsupported EPGStation", "EPGStationのバージョンが未対応のため"),
+    ("ownership", "EPGStation上で予約の所有を確認できないため"),
+    ("30 minutes", "放送開始まで30分未満、または放送時刻が変わったため"),
+    ("recording has begun", "録画が始まっているか、取消可能な時間を過ぎたため"),
+)
+
+
+def cancel_reason(error):
+    text = str(error)
+    if any("\u3040" <= char <= "\u9fff" for char in text):
+        return text[:200]
+    return next((label for key, label in CANCEL_REASONS if key in text), "EPGStationに接続できないか、取消の条件を満たさないため")
+
+
+def sent_notice(db, cmd, kind):
+    row = db.execute("SELECT payload FROM notification_outbox WHERE id=? AND state='sent' AND kind=?",
+                     (cmd.notice, kind)).fetchone()
+    destination = db.execute("SELECT guild,channel FROM notification_destinations WHERE id=?", (cmd.notice,)).fetchone()
+    if destination and destination != (cmd.guild, cmd.channel):
+        raise HTTPException(403)
+    if not row:
+        raise HTTPException(409, "送信済みの通知が見つかりません。Webの録画管理で確認してください。")
+    return json.loads(row[0])
+
+
+def ledger_entry(db, token):
+    return next((row for row in entries(db) if row["token"] == token), None)
+
+
+@router.post("/cancel")
+def cancel(request: Request, cmd: Cancel):
+    """Exclude the episode, then cancel through the existing guarded path. Never writes a reservation."""
+    engine, _ = permitted(request, cmd, "cancel")
+    now = utc_ms() // 1000
+    reason = None
+    try:
+        with scan_lock(engine.root):
+            with connect(engine.path) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                revision, policy = load(db)
+                data = sent_notice(db, cmd, "morning")
+                if cmd.index >= len(data["items"]):
+                    raise HTTPException(409, "この予定は通知に含まれていません。Webの録画管理で確認してください。")
+                item = data["items"][cmd.index]
+                entry = ledger_entry(db, item["token"]) if item.get("token") else None
+                if not item.get("cancellable") or not entry or entry.get("reserve_id") != item["reserve_id"]:
+                    raise HTTPException(409, "ARMsが作成した予約ではないため、Discordからは取り消せません。EPGStationまたはWebの録画管理で確認してください。")
+                if entry["state"] not in {"reserved", "cancelling", "cancelled", "cancel_uncertain"}:
+                    raise HTTPException(409, "この予約はすでに録画が始まっているか、状態が変わっています。Webの録画管理で確認してください。")
+                if entry["state"] == "reserved" and entry.get("start_ms", 0) <= now * 1000:
+                    raise HTTPException(409, "放送開始時刻を過ぎているため取り消せません。")
+                identity = entry.get("identity") or {}
+                work = serialized_work_id(identity)
+                work = policy["aliases"].get(work, work)
+                excluded = bool(work and identity.get("episode") and identity.get("confidence") != "low" and not identity.get("bundled"))
+                signature = episode_key(work, identity.get("season") or "", identity.get("episode")) if excluded else None
+                recorded = db.execute("SELECT 1 FROM discord_actions WHERE id=?", (cmd.interaction,)).fetchone()
+                changed = False
+                if not recorded and excluded and policy["episodes"].get(signature) is not False:
+                    policy["episodes"][signature] = False
+                    db.execute("INSERT OR REPLACE INTO admin_config VALUES(1,?,?)", (revision + 1, encode(policy)))
+                    audit(db, "discord_cancel_policy", {"revision": revision + 1, "actor": cmd.user, "work": work,
+                                                        "episode": identity.get("episode")})
+                    changed = True
+                if not recorded:
+                    db.execute("INSERT INTO discord_actions VALUES (?,?)", (cmd.interaction, now))
+            if entry["state"] == "reserved":
+                with connect(engine.path) as db:
+                    _, policy = load(db)
+                    try:
+                        engine.cancel_reservation(db, policy, entry["reserve_id"])
+                    except SourceError as error:
+                        reason = cancel_reason(error)
+            with connect(engine.path) as db, db:
+                state = (ledger_entry(db, entry["token"]) or {}).get("state")
+                changed = changed or (entry["state"] == "reserved" and state in {"cancelled", "cancelling"})
+                if reason is not None and state == "reserved":
+                    audit(db, "discord_cancel_refused", {"actor": cmd.user, "reserve_id": entry["reserve_id"], "reason": reason})
+    except SourceError:
+        raise HTTPException(409, "同期中です。少し待って再試行してください。") from None
+    return response({"status": "applied" if changed else "already_applied", "title": item["title"],
+                     "episode": item.get("episode"), "policy": "excluded" if excluded else "unchanged",
+                     "reservation": {"cancelled": "cancelled", "cancelling": "cancelled",
+                                     "cancel_uncertain": "uncertain"}.get(state, "remaining"), "reason": reason})
+
+
+@router.post("/conflict")
+def conflict_answer(request: Request, cmd: ConflictAnswer):
+    """Save the answer as a policy; the next judgement reads it. No reservation is touched."""
+    engine, _ = permitted(request, cmd, "choice")
+    now = utc_ms() // 1000
+    try:
+        with scan_lock(engine.root), connect(engine.path) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            revision, policy = load(db)
+            data = sent_notice(db, cmd, "conflict")
+            sides = data["a"], data["b"]
+            title = {"a": sides[0]["title"], "b": sides[1]["title"]}
+            known = db.execute("SELECT 1 FROM discord_actions WHERE id=?", (cmd.interaction,)).fetchone()
+            current = (policy.get("conflicts") or {}).get(data["key"])
+            if known or (current and current["choice"] == cmd.answer):
+                if not known:
+                    db.execute("INSERT INTO discord_actions VALUES (?,?)", (cmd.interaction, now))
+                return response({"status": "already_applied", "answer": cmd.answer, "titles": title})
+            if now * 1000 >= sides[0]["start"]:
+                raise HTTPException(409, "どちらかの放送が始まっているため、この確認には回答できません。")
+            if cmd.answer == "both" and not all(side["alternatives"] for side in sides):
+                raise HTTPException(409, "代替の放送枠がない作品があるため「両方代替枠で」は選べません。AまたはBを優先してください。")
+            ids = {side["program_id"] for side in sides}
+            if any(row.get("program_id") in ids and row["state"] in ACTIVE - {"cancelled"} for row in entries(db)):
+                raise HTTPException(409, "どちらかの放送がすでに予約されているため、回答を反映できません。Webの録画管理で確認してください。")
+            conflicts = {key: value for key, value in (policy.get("conflicts") or {}).items() if value.get("until", 0) > now}
+            conflicts[data["key"]] = {"a": sides[0]["program_id"], "b": sides[1]["program_id"], "choice": cmd.answer,
+                                      "until": max(side["start"] for side in sides) // 1000 + 86400, "at": now}
+            policy["conflicts"] = conflicts
+            db.execute("INSERT OR REPLACE INTO admin_config VALUES(1,?,?)", (revision + 1, encode(policy)))
+            audit(db, "discord_conflict", {"revision": revision + 1, "actor": cmd.user, "key": data["key"], "answer": cmd.answer})
+            db.execute("INSERT INTO discord_actions VALUES (?,?)", (cmd.interaction, now))
+    except SourceError:
+        raise HTTPException(409, "同期中です。少し待って再試行してください。") from None
+    return response({"status": "applied", "answer": cmd.answer, "titles": title})
+
+
 @router.post("/lease")
 def next_item(request: Request, cmd: Destination):
     engine, routes = permitted(request, cmd, "poll")
@@ -302,7 +467,7 @@ def next_item(request: Request, cmd: Destination):
         db.execute("BEGIN IMMEDIATE")
         revision, policy = load(db)
         settings = config_view(policy)
-        _, report = report_from(db)
+        run, report = report_from(db)
         status = current_status(engine, policy, report, now)
         # Unsent work notices are refreshed or revoked if preferences changed since detection.
         recent = season_rows(db, now, load_catalog(db), policy, current=False)
@@ -341,6 +506,15 @@ def next_item(request: Request, cmd: Destination):
                     "storage_growth": report.get("storage_daily_growth_bytes"),
                     "record_counts": dict(Counter(row["record"] or "unknown" for row in items)),
                     "encode_counts": dict(Counter(row["encode"] or "unknown" for row in items))}, now)
+        morning_due = report_due(settings, now, "DISCORD_MORNING", "07:00") if daily_allowed_morning(settings) else None
+        if not daily_allowed_morning(settings):
+            db.execute("UPDATE notification_outbox SET state='obsolete' WHERE kind='morning' AND state='pending'")
+        if morning_due:
+            day = morning_due.replace(hour=0, minute=0, second=0, microsecond=0)
+            items = morning_items(ledger, int(morning_due.timestamp() * 1000), int(broadcast_day_end(day).timestamp() * 1000),
+                                  report.get("upcoming_reservations", ()))
+            materialize_morning(db, morning_due, items, status, now, settings, setting("WEB_URL"))
+        refresh_conflicts(db, run, report, policy, settings, status, now)
         discard_disabled_notices(db, settings)
         item = lease(db, now)
         if item:

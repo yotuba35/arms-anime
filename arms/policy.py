@@ -1,5 +1,6 @@
 """Persistent operator policy applied to each engine scan."""
 import json
+from copy import deepcopy
 from datetime import datetime
 from dataclasses import replace
 
@@ -11,7 +12,8 @@ DEFAULT = {"settings": {}, "works": {}, "aliases": {}, "episodes": {}, "programs
 
 def load(db):
     row = db.execute("SELECT revision, payload FROM admin_config WHERE id=1").fetchone()
-    return (row[0], DEFAULT | json.loads(row[1])) if row else (0, DEFAULT.copy())
+    # Never hand out the module-level nested dicts: callers edit the policy in place.
+    return (row[0], deepcopy(DEFAULT) | json.loads(row[1])) if row else (0, deepcopy(DEFAULT))
 
 
 class WorkCatalog:
@@ -63,3 +65,21 @@ def decision(policy, program, identity, channel):
 
 def episode_key(work, season, episode):
     return json.dumps([work, season, episode], ensure_ascii=False, separators=(",", ":"))
+
+
+# An answer to a Discord conflict question. It only changes how two specific broadcasts are ranked.
+OVERRIDE_RANK = -1
+
+
+def conflict_overrides(policy):
+    """Map program id -> "priority" | "alternate" from saved Discord conflict answers."""
+    result = {}
+    for entry in ((policy or {}).get("conflicts") or {}).values():
+        first, second, choice = entry.get("a"), entry.get("b"), entry.get("choice")
+        if choice == "a":
+            result[first] = "priority"
+        elif choice == "b":
+            result[second] = "priority"
+        elif choice == "both":
+            result[first] = result[second] = "alternate"
+    return result

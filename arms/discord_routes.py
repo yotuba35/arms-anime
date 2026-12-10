@@ -24,6 +24,11 @@ class Routes:
         return {self.test} if self.test_only else {self.premieres}
 
     @property
+    def cancel_channels(self):
+        # Morning summaries are delivered to the report channel.
+        return {self.test} if self.test_only else {self.reports}
+
+    @property
     def delivery_channels(self):
         return {self.test} if self.test_only else {self.premieres, self.reports, self.warnings, self.test} - {""}
 
@@ -34,9 +39,9 @@ class Routes:
     def channel_for(self, kind):
         if self.test_only or kind in {"test", "test_daily"}:
             return self.test
-        if kind in {"premiere", "reminder", "continuation"}:
+        if kind in {"premiere", "reminder", "continuation", "conflict"}:
             return self.premieres
-        if kind in {"daily", "result"}:
+        if kind in {"daily", "morning", "result"}:
             return self.reports
         return self.warnings
 

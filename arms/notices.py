@@ -38,6 +38,8 @@ NOTIFICATION_DEFAULTS = {
     "DISCORD_NOTIFY_STORAGE": True,
     "DISCORD_NOTIFY_INCIDENT": True,
     "DISCORD_NOTIFY_RECOVERY": True,
+    # Opt-in. A conflict question is only sent after the operator enables it on the Web settings screen.
+    "DISCORD_NOTIFY_CONFLICT": False,
 }
 
 
@@ -49,6 +51,8 @@ def notification_enabled(settings, kind, payload):
         field = "DISCORD_NOTIFY_RECOVERY"
     elif kind in {"premiere", "reminder", "continuation"}:
         field = "DISCORD_NOTIFY_PREMIERES"
+    elif kind == "conflict":
+        field = "DISCORD_NOTIFY_CONFLICT"
     elif kind == "result":
         field = "DISCORD_NOTIFY_SUCCESS" if payload.get("value") == "success" else "DISCORD_NOTIFY_FAILURE"
     elif kind in {"storage", "incident"}:
@@ -286,11 +290,11 @@ def signal(db, key, value, now, payload, repeat_after=None, *, settings=None):
             enqueue(db, f"{key}:{generation}", payload["kind"], notice, now)
 
 
-def report_due(settings, now):
-    if not settings.get("DISCORD_DAILY_ENABLED"):
+def report_due(settings, now, prefix="DISCORD_DAILY", default="20:00"):
+    if not settings.get(prefix + "_ENABLED"):
         return None
     time = datetime.fromtimestamp(now, ZoneInfo(settings.get("DISCORD_TIMEZONE", "Asia/Tokyo")))
-    hour, minute = map(int, settings.get("DISCORD_DAILY_TIME", "20:00").split(":"))
+    hour, minute = map(int, settings.get(prefix + "_TIME", default).split(":"))
     gap = (time.hour * 60 + time.minute) - (hour * 60 + minute)
     return time if 0 <= gap < 60 else None
 
@@ -329,3 +333,92 @@ def materialize_status(db, report, summary, bookings, now, settings):
                 signal(db, f"result:{row['token']}:{index}", state[index], now,
                        {"kind": "result", "target": "録画" if index == 0 else "変換", "name": row["name"],
                         "notify_initial": True}, settings=settings)
+
+
+# --- Phase C2: morning summary and conflict confirmation ------------------------------------------
+
+MORNING_LIMIT = 10  # Discord allows 25 buttons; keep the message short and link to the Web UI beyond this.
+CANCELLABLE = "reserved"
+
+
+def broadcast_day_end(day):
+    """Late-night programmes belong to the previous broadcast day: it ends at 05:00 the next morning."""
+    return (day + timedelta(days=1)).replace(hour=5, minute=0, second=0, microsecond=0)
+
+
+def morning_items(ledger, now_ms, until_ms, external=()):
+    """Reserved recordings in [now, until), earliest first. Only ARMs-owned entries can be cancelled here."""
+    owned = {row["reserve_id"] for row in ledger if row.get("reserve_id")}
+    items = []
+    for row in ledger:
+        if row["state"] != CANCELLABLE or not now_ms <= row.get("start_ms", 0) < until_ms:
+            continue
+        identity = row.get("identity") or {}
+        items.append({"name": row["name"], "title": identity.get("title") or row["name"],
+                      "episode": identity.get("episode"), "channel": row.get("channel"),
+                      "start": row["start_ms"], "reserve_id": row.get("reserve_id"), "token": row["token"],
+                      "cancellable": row.get("reserve_id") is not None})
+    for row in external:
+        if row["reserve_id"] not in owned and now_ms <= row["start"] < until_ms:
+            items.append({"name": row.get("name"), "title": row.get("name"), "episode": None,
+                          "channel": row.get("channel"), "start": row["start"], "reserve_id": row["reserve_id"],
+                          "token": None, "cancellable": False})
+    return sorted(items, key=lambda item: (item["start"], item["name"] or ""))
+
+
+def materialize_morning(db, due, items, status, now, settings, web_url=None):
+    """Queue at most one summary per date. Re-running (or changing the time) the same day sends nothing new."""
+    if not items and not settings.get("DISCORD_MORNING_EMPTY"):
+        return None
+    stamp = status.get("sync")
+    payload = {"date": due.date().isoformat(), "total": len(items), "shown": min(len(items), MORNING_LIMIT),
+               "items": items[:MORNING_LIMIT], "web_url": web_url, "fresh": bool(status.get("fresh")),
+               "sync": stamp, "until": broadcast_day_end(due.replace(hour=0, minute=0, second=0, microsecond=0)).isoformat()}
+    return enqueue(db, f"morning:{due.date()}", "morning", payload, now)
+
+
+def conflict_key(first, second):
+    return f"{min(first, second)}:{max(first, second)}"
+
+
+def start_ms(row):
+    return int(datetime.fromisoformat(row["start_at"]).timestamp() * 1000)
+
+
+def conflict_side(row, program_id, role, alternatives, fallback=None):
+    identity = row.get("identity") or {}
+    side = {"program_id": program_id, "title": identity.get("title") or row.get("name"),
+            "episode": identity.get("episode"), "channel": row.get("channel"),
+            "start": start_ms(row), "role": role, "alternatives": alternatives}
+    if fallback:
+        side["fallback"] = {"start": start_ms(fallback), "channel": fallback.get("channel")}
+    return side
+
+
+def materialize_conflicts(db, report, rows, policy, now, settings):
+    """Queue one question per conflicting pair, never again for the same pair.
+
+    ``rows`` maps program id -> latest assessment. Pairs with an answer, a started broadcast, or a
+    reservation already made are skipped. Nothing here alters the automatic judgement.
+    """
+    if not notification_enabled(settings, "conflict", {}):
+        return []
+    answered = {entry.get("a") for entry in (policy.get("conflicts") or {}).values()} | {
+        entry.get("b") for entry in (policy.get("conflicts") or {}).values()}
+    horizon = (now + int(settings.get("AUTO_HORIZON_HOURS", 24)) * 3600) * 1000
+    queued = []
+    for pair in (report.get("simulation") or {}).get("contentions", ()):
+        displaced, keeper = rows.get(pair["displaced"]), rows.get(pair["keeper"])
+        if not displaced or not keeper or {pair["displaced"], pair["keeper"]} & answered:
+            continue
+        sides = [conflict_side(displaced, pair["displaced"], "displaced", pair["displaced_alternatives"],
+                               rows.get(pair.get("fallback"))),
+                 conflict_side(keeper, pair["keeper"], "keeper", pair["keeper_alternatives"])]
+        sides.sort(key=lambda side: (side["start"], side["program_id"]))
+        if sides[0]["start"] <= now * 1000 or min(side["start"] for side in sides) > horizon:
+            continue
+        key = conflict_key(pair["displaced"], pair["keeper"])
+        payload = {"key": key, "outcome": pair["outcome"], "a": sides[0], "b": sides[1],
+                   "expires": max(side["start"] for side in sides) // 1000}
+        queued.append(enqueue(db, f"conflict:{key}", "conflict", payload, now))
+    return queued
