@@ -11,7 +11,7 @@ import httpx
 
 from .config import setting
 from .discord_api import COMMANDS
-from .discord_vocab import CHOICES, LATER_HINT, IGNORE_HINT, policy_text, reason_text
+from .discord_vocab import CHOICES, CONFLICT_CHOICES, LATER_HINT, IGNORE_HINT, policy_text, reason_text
 from .discord_routes import configured_routes
 from .sources import JST
 
@@ -44,6 +44,70 @@ def choice_response(result, action):
               422: "通知ボタンの情報が不正です。Webの作品ライブラリで方針を設定してください。"}
     return "録画方針を保存できません。" + causes.get(result.status_code,
         "ARMsの保存処理でエラーが発生しました。同じボタンを再試行し、続く場合は管理者に確認を依頼してください。")
+
+
+def episode_text(episode):
+    return f" 第{episode}話" if episode else ""
+
+
+def cancel_response(result):
+    if not result.is_success:
+        if result.status_code == 409:
+            try:
+                detail = result.json().get("detail")
+                if isinstance(detail, str):
+                    return detail[:700]
+            except ValueError:
+                pass
+        causes = {403: "操作権限または通知先の設定が一致しません。管理者に設定の確認を依頼してください。",
+                  404: "Discord連携APIが有効ではありません。管理者に連携設定の確認を依頼してください。"}
+        return "取消を実行できません。" + causes.get(result.status_code, "同じボタンを再試行し、続く場合はWebの録画管理で確認してください。")
+    data = result.json()
+    name = f'「{str(data.get("title") or "作品")[:120]}{episode_text(data.get("episode"))}」'
+    policy = "録画対象から除外しました（Webでは「除外」）。" if data.get("policy") == "excluded" else "話数を特定できないため方針は変更していません。"
+    if data.get("reservation") == "cancelled":
+        return f"{name}: {policy}EPGStationの予約も取り消しました。"
+    if data.get("reservation") == "uncertain":
+        return f"{name}: {policy}EPGStationでの取消結果を確認できていません。Webの録画管理で予約の状態を確認してください。"
+    why = f'理由: {data["reason"]}。' if data.get("reason") else ""
+    return (f"{name}: {policy}ただしEPGStationの予約は残っています。{why}"
+            "取り消すには、Webで「新規予約を停止」したあと録画管理から取消してください。")
+
+
+def conflict_response(result, answer):
+    if not result.is_success:
+        if result.status_code == 409:
+            try:
+                detail = result.json().get("detail")
+                if isinstance(detail, str):
+                    return detail[:700]
+            except ValueError:
+                pass
+        return "回答を保存できません。" + {403: "操作権限または通知先の設定が一致しません。",
+                                      404: "Discord連携APIが有効ではありません。"}.get(
+            result.status_code, "同じボタンを再試行し、続く場合はWebで確認してください。")
+    data = result.json()
+    first, second = (str(data.get("titles", {}).get(key) or "作品")[:80] for key in ("a", "b"))
+    label = {"a": f"A「{first}」を優先", "b": f"B「{second}」を優先",
+             "both": f"A「{first}」とB「{second}」を代替枠へ"}[answer]
+    verb = "設定済みです" if data.get("status") == "already_applied" else "保存しました"
+    holds = data.get("holds") or []
+    if not holds:
+        return f"{label}に{verb}。次回の判定から反映されます。予約はこの操作では変更しません。"
+    lines = [f"{label}に{verb}。次回の判定から反映されます。"]
+    for hold in holds:
+        name = f'「{str(hold.get("title") or "予約")[:80]}」'
+        kind = "代替枠の予約" if hold.get("role") == "fallback" else "予約"
+        if hold["result"] == "cancelled":
+            lines.append(f"{name}の{kind}をEPGStationで取り消しました。")
+        elif hold["result"] == "uncertain":
+            lines.append(f"{name}の{kind}の取消結果を確認できていません。Webの録画管理で状態を確認してください。")
+        else:
+            why = f'（{hold["reason"]}）' if hold.get("reason") else ""
+            lines.append(f"{name}の{kind}は残っています{why}。")
+    if any(hold["result"] != "cancelled" for hold in holds):
+        lines.append("予約を取り消すには、Webで「新規予約を停止」した状態で、同じボタンをもう一度押してください。")
+    return "\n".join(lines)[:1900]
 
 
 def date_text(value):
@@ -98,6 +162,54 @@ def listing(command, data):
     return ("**" + data["label"] + "**\n" + "\n\n".join(line[:280] for line in rows))[:1900]
 
 
+def clip(text, size):
+    text = str(text)
+    return text if len(text) <= size else text[:size - 1] + "…"
+
+
+def fit(body, footer, limit=1700):
+    """Join body and footer within Discord's limit. Only the body is shortened: the footer holds the link and instructions."""
+    room = limit - len(footer.encode("utf-16-le")) // 2 - 1
+    units = body.encode("utf-16-le")
+    if len(units) // 2 > room:
+        body = units[:max(room, 0) * 2].decode("utf-16-le", errors="ignore")[:-1] + "…"
+    return body + footer
+
+
+def morning_text(data):
+    items = data["items"]
+    lines = [f'{index + 1}. {date_text(row["start"])} {clip(row.get("channel") or "放送局未確認", 16)} '
+             f'{clip(row.get("title") or row.get("name") or "番組名未確認", 40)}{episode_text(row.get("episode"))}'
+             + ("" if row.get("cancellable") else "（ARMs管理外・ここでは取消不可）") for index, row in enumerate(items)]
+    heading = f'**本日の録画予定 {data["date"]}**（翌朝5時まで・{data["total"]}件）'
+    if not items:
+        return heading + "\n録画予定はありません。", ""
+    footer = ""
+    if data["total"] > len(items):
+        where = clip(data.get("web_url") or "Webの録画管理", 200)
+        footer += f'\n他{data["total"] - len(items)}件は {where} で確認できます。'
+    if not data.get("fresh"):
+        footer += f'\n⚠ 最終同期が古い可能性があります（{date_text(data.get("sync"))}）。実際の予約はEPGStationで確認してください。'
+    footer += ("\n「取消」を押すと、その話を録画対象から除外し、EPGStationの予約取消を試みます。"
+               "予約の取消は新規予約の停止中のみ実行できます。")
+    return heading + "\n" + "\n".join(lines), footer
+
+
+def side_text(label, side):
+    name = f'{clip(side["title"], 50)}{episode_text(side.get("episode"))}'
+    role = "現在の自動判定ではこちらを録画します" if side["role"] == "keeper" else (
+        "現在の自動判定では録画できません" if not side.get("fallback") else
+        f'現在の自動判定では代替枠（{date_text(side["fallback"]["start"])} {clip(side["fallback"].get("channel") or "", 16)}）に回ります')
+    return f'**{label}**: {name}（{date_text(side["start"])}・{clip(side.get("channel") or "放送局未確認", 16)}）\n　{role}（代替の放送枠 {side["alternatives"]}件）'
+
+
+def conflict_text(data):
+    a, b = data["a"], data["b"]
+    footer = (f'\nA（{date_text(a["start"])}・{clip(a.get("channel") or "放送局未確認", 16)}）とB（{date_text(b["start"])}・{clip(b.get("channel") or "放送局未確認", 16)}）が競合しています。どちらを優先しますか？\n'
+              "無回答の場合は現在の自動判定のままです。「両方代替枠で」は、両方の作品を別の放送枠に回します（代替の放送枠がある場合のみ）。")
+    return f'**録画枠の競合確認**\n{side_text("A", a)}\n{side_text("B", b)}', footer
+
+
 def notification(item):
     identifier, kind, data = item["id"], item["kind"], item["payload"]
     if kind in {"premiere", "reminder", "continuation"}:
@@ -124,6 +236,10 @@ def notification(item):
                    + "\n".join(lines) + "\n**翌日の録画予定**\n" + "\n".join(tomorrow))
         if kind == "test_daily":
             message = "【テスト・架空データ】\n" + message
+    elif kind == "morning":
+        message = fit(*morning_text(data))
+    elif kind == "conflict":
+        message = fit(*conflict_text(data))
     elif kind == "test":
         message = "【テスト】ARMsからの配信確認"
     elif kind == "result":
@@ -139,6 +255,21 @@ def notification(item):
         bounded = bounded[:-1] + "…"
     payload = {"content": bounded + f"\n`arms:{identifier}`", "nonce": identifier,
                "enforce_nonce": True, "allowed_mentions": {"parse": []}}
+    if kind == "morning":
+        payload["components"] = [{"type": 1, "components": [
+            {"type": 2, "style": 2, "label": f'取消 {index + 1}. {row.get("title") or row.get("name")}{episode_text(row.get("episode"))}'[:80],
+             "custom_id": f"arms-cancel:{identifier}:{index}"}
+            for index, row in enumerate(data["items"][start:start + 5], start) if row.get("cancellable")]}
+            for start in range(0, len(data["items"]), 5)]
+        payload["components"] = [row for row in payload["components"] if row["components"]]
+        if not payload["components"]:
+            del payload["components"]
+    if kind == "conflict":
+        both = data["a"]["alternatives"] and data["b"]["alternatives"]
+        labels = {"a": f'A優先: {data["a"]["title"]}', "b": f'B優先: {data["b"]["title"]}', "both": CONFLICT_CHOICES["both"]}
+        payload["components"] = [{"type": 1, "components": [
+            {"type": 2, "style": 1 if key != "both" else 2, "label": labels[key][:80], "custom_id": f"arms-conflict:{identifier}:{key}"}
+            for key in CONFLICT_CHOICES if key != "both" or both]}]
     if kind in {"premiere", "reminder", "continuation"}:
         payload["content"] += "\nボタンで方針を変更できます。未回答の作品は「あとで」の後も初回放送24時間前以降に最大1回再通知（再通知設定が有効・初回通知から4時間以上経過時）。「除外」はこの作品の再通知を停止します。"
         payload["components"] = [{"type": 1, "components": [
@@ -342,6 +473,32 @@ async def main():
                         message = "自動録画の設定を変更しました。" if result.is_success else "現在の状態では変更できません。"
                     except httpx.HTTPError:
                         message = "現在ARMsに接続できません。"
+                    await interaction.followup.send(message, ephemeral=True)
+                    return
+                if len(fields) == 3 and fields[0] == "arms-cancel" and fields[2].isdigit():
+                    if not allowed(interaction, routes.cancel_channels):
+                        await interaction.response.send_message("操作権限がありません。", ephemeral=True)
+                        return
+                    await interaction.response.defer(ephemeral=True, thinking=True)
+                    try:
+                        result = await api.post("cancel", json=actor(interaction) | {
+                            "notice": fields[1], "index": int(fields[2]), "interaction": str(interaction.id)}, timeout=60)
+                        message = cancel_response(result)
+                    except httpx.HTTPError:
+                        message = "ARMsとの通信に失敗し、結果を確認できません。Webの録画管理で予約の状態を確認してください。"
+                    await interaction.followup.send(message, ephemeral=True)
+                    return
+                if len(fields) == 3 and fields[0] == "arms-conflict" and fields[2] in CONFLICT_CHOICES:
+                    if not allowed(interaction, routes.choice_channels):
+                        await interaction.response.send_message("操作権限がありません。", ephemeral=True)
+                        return
+                    await interaction.response.defer(ephemeral=True, thinking=True)
+                    try:
+                        result = await api.post("conflict", json=actor(interaction) | {
+                            "notice": fields[1], "answer": fields[2], "interaction": str(interaction.id)})
+                        message = conflict_response(result, fields[2])
+                    except httpx.HTTPError:
+                        message = "ARMsとの通信に失敗し、保存結果を確認できません。同じボタンを再試行してください。"
                     await interaction.followup.send(message, ephemeral=True)
                     return
                 if len(fields) != 3 or fields[0] != "arms" or fields[2] not in CHOICES:

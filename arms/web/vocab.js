@@ -66,6 +66,7 @@ const reasonLabels = {
   episode_number_review:'話数の確認待ち', older_work_excluded:'旧作のため対象外', rerun_excluded:'再放送のため対象外',
   episode_excluded:'この話は除外に設定', episode_record:'この話は録画に設定', work_preference:'作品の録画方針',
   series_preference:'シリーズの録画方針', attribute_preference:'ジャンル・年齢の録画方針',
+  conflict_choice_priority:'競合確認で優先に設定', conflict_choice_alternate:'競合確認で代替枠を選択',
 };
 const reasonsOfSameJudgement = new Set(['episode_already_reserved_elsewhere', 'same_broadcast_already_reserved',
   'equivalent_episode_candidate', 'existing_recording', 'permanent_archive_metadata_and_size']);

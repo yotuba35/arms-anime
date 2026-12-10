@@ -219,6 +219,7 @@ const notificationFields = {
   DISCORD_NOTIFY_STORAGE:'容量の通知',
   DISCORD_NOTIFY_INCIDENT:'障害の通知',
   DISCORD_NOTIFY_RECOVERY:'復旧の通知',
+  DISCORD_NOTIFY_CONFLICT:'録画枠の競合確認の通知',
 };
 
 function settings() {
@@ -235,6 +236,9 @@ function settings() {
      ${Object.entries(notificationFields).map(([key,label]) =>
        select(key,label,[['true','有効'],['false','無効']],String(s[key]))).join('')}
      ${select('SEASON_REMINDER','初回放送前の再通知',[['true','有効'],['false','無効']],String(s.SEASON_REMINDER))}
+     ${select('DISCORD_MORNING_ENABLED','毎朝の録画予定サマリー',[['true','有効'],['false','無効']],String(s.DISCORD_MORNING_ENABLED))}
+     ${input('DISCORD_MORNING_TIME','朝サマリーの送信時刻',s.DISCORD_MORNING_TIME,'time')}
+     ${select('DISCORD_MORNING_EMPTY','予定が0件の日も朝サマリーを送る',[['true','送る'],['false','送らない']],String(s.DISCORD_MORNING_EMPTY))}
      ${select('DISCORD_DAILY_ENABLED','毎日の録画レポート',[['true','有効'],['false','無効']],String(s.DISCORD_DAILY_ENABLED))}
      ${input('DISCORD_DAILY_TIME','日報の時刻',s.DISCORD_DAILY_TIME,'time')}
      ${input('DISCORD_TIMEZONE','タイムゾーン',s.DISCORD_TIMEZONE)}
@@ -340,9 +344,9 @@ content.addEventListener('submit', async event => {
       case 'classify': return await send('classify',{work:get('work'),kind:get('kind'),title:get('title'),evidence:get('evidence')});
       case 'notice-settings': {
         const fields = {};
-        for (const key of ['DISCORD_DAILY_TIME','DISCORD_TIMEZONE']) fields[key] = get(key);
+        for (const key of ['DISCORD_DAILY_TIME','DISCORD_MORNING_TIME','DISCORD_TIMEZONE']) fields[key] = get(key);
         for (const key of ['STORAGE_CAUTION_PERCENT','STORAGE_WARNING_PERCENT']) fields[key] = Number(get(key));
-        for (const key of ['SEASON_REMINDER','DISCORD_DAILY_ENABLED',...Object.keys(notificationFields)]) fields[key] = bool(get(key));
+        for (const key of ['SEASON_REMINDER','DISCORD_DAILY_ENABLED','DISCORD_MORNING_ENABLED','DISCORD_MORNING_EMPTY',...Object.keys(notificationFields)]) fields[key] = bool(get(key));
         return await send('settings',{settings:fields},'通知と空き容量の設定を保存しますか？');
       }
       case 'attribute': return await send('attribute',{kind:get('kind'),title:get('title'),interest:get('interest')});

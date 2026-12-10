@@ -107,10 +107,11 @@ def occupied_slots(records, reserves):
 
 
 def assess(programs, records, assets, reserves, calendar, channels, tuners, now, channel_status=None):
-    from .policy import decision as operator_decision, episode_key
+    from .policy import OVERRIDE_RANK, conflict_overrides, decision as operator_decision, episode_key
     from .preferences import RANK, resolution
 
     policy = getattr(calendar, "policy", None)
+    overrides = conflict_overrides(policy)
     rows, future_anime = [], []
     schedules = {row["id"]: row for row in programs}
     active = occupied_slots(records, reserves)
@@ -149,6 +150,15 @@ def assess(programs, records, assets, reserves, calendar, channels, tuners, now,
             explicit = policy["episodes"].get(episode_key(work_id(identity), identity.season, identity.episode))
             preference, why = resolution(policy, identity, explicit)
             assessment["preference"] = {"value": preference, "reason": why, "rank": RANK.get(preference, 5)}
+            # A saved answer to a Discord conflict question outranks every ordinary preference.
+            if overrides.get(program["id"]) == "priority":
+                assessment["preference"] = {"value": "priority", "reason": "conflict_choice_priority",
+                                            "rank": OVERRIDE_RANK}
+                evidence.append("conflict_choice_priority")
+        if overrides.get(program["id"]) == "alternate":
+            assessment["decision"] = "operator_excluded"
+            evidence.append("conflict_choice_alternate")
+            continue
         if policy and (reason := operator_decision(policy, program, identity, channel["channelType"])):
             assessment["decision"] = "operator_review" if reason == "episode_number_review" else "operator_excluded"
             evidence.append(reason)

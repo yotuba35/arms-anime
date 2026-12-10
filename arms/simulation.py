@@ -36,6 +36,38 @@ def coverage(rows):
             "episode_estimate": len(known) + unresolved}
 
 
+def contentions(groups, after, programs, occupied, tuners, channels, rank, order):
+    """List candidates whose first airing lost its tuner to another selected candidate.
+
+    Read-only description for Discord confirmation. It never changes the allocation.
+    """
+    selected = {row["episode_group"]: row for row in after}
+    pairs = []
+    for group_id, options in groups.items():
+        first, chosen = options[0], selected.get(group_id)
+        if chosen is first:
+            continue
+        others = [row for key, row in selected.items() if key != group_id]
+        program = programs[first["program_id"]]
+        # Existing reservations are immutable, so only a candidate-versus-candidate clash can be asked about.
+        if conflict(program, occupied, tuners, channels):
+            continue
+        taken = occupied + [programs[row["program_id"]] for row in others]
+        if not conflict(program, taken, tuners, channels):
+            continue
+        blockers = [row for row in others if not conflict(
+            program, occupied + [programs[other["program_id"]] for other in others if other is not row], tuners, channels)]
+        if not blockers:
+            continue
+        keeper = min(blockers, key=lambda row: (rank(row), order(row)))
+        pairs.append({"displaced": first["program_id"], "keeper": keeper["program_id"],
+                      "outcome": "alternate" if chosen else "unallocated",
+                      "fallback": chosen["program_id"] if chosen else None,
+                      "displaced_alternatives": len(options) - 1,
+                      "keeper_alternatives": len(groups[keeper["episode_group"]]) - 1})
+    return sorted(pairs, key=lambda pair: (programs[pair["displaced"]]["startAt"], pair["displaced"]))
+
+
 def simulate(rows, programs, occupied, tuners, channels, eligible=None, reason=None):
     groups = defaultdict(list)
     held = {}
@@ -87,7 +119,7 @@ def simulate(rows, programs, occupied, tuners, channels, eligible=None, reason=N
     def score(selected):
         totals = coverage(selected)
         return (totals["episode_estimate"], totals["identified_episodes"],
-                tuple(sum(rank(row) == priority for row in selected) for priority in range(5)),
+                tuple(sum(rank(row) == priority for row in selected) for priority in range(-1, 5)),
                 totals["groups"])
 
     strategy = "scarcity_then_next_feasible"
@@ -140,6 +172,7 @@ def simulate(rows, programs, occupied, tuners, channels, eligible=None, reason=N
             ]
     return {
         "status": "dry_run", "fallback": fallback, "strategy": strategy, "demand": demand, "held": held,
+        "contentions": contentions(groups, after, programs, occupied, tuners, channels, rank, order),
         "selected": [row["program_id"] for row in sorted(after, key=lambda row: (
             rank(row), len(possible[row["episode_group"]]), order(row)))],
         "existing_occupied_slots": len(occupied),

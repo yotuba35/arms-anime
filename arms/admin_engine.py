@@ -33,6 +33,7 @@ FIELDS = {
     "ENCODE_PROFILE": "", "NAS": "", "NAS_EXPORT": "", "MIN_FREE_GIB": 20, "RETAIN_TS": True,
     "DUPLICATES": "balanced", "UNKNOWN_EPISODES": "review-auto", "RERUNS": "include",
     "DISCORD_PAUSED": False, "DISCORD_DAILY_ENABLED": False, "DISCORD_DAILY_TIME": "20:00",
+    "DISCORD_MORNING_ENABLED": False, "DISCORD_MORNING_TIME": "07:00", "DISCORD_MORNING_EMPTY": False,
     "DISCORD_TIMEZONE": "Asia/Tokyo", "DISCORD_EXTERNAL_ALERTS": "",
     "SEASON_REMINDER": True, "STORAGE_WARNING_PERCENT": 20, "STORAGE_CAUTION_PERCENT": 30,
     **NOTIFICATION_DEFAULTS,
@@ -67,8 +68,12 @@ class Settings(Input):
     DISCORD_NOTIFY_STORAGE: bool | None = None
     DISCORD_NOTIFY_INCIDENT: bool | None = None
     DISCORD_NOTIFY_RECOVERY: bool | None = None
+    DISCORD_NOTIFY_CONFLICT: bool | None = None
     DISCORD_DAILY_ENABLED: bool | None = None
     DISCORD_DAILY_TIME: Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")] | None = None
+    DISCORD_MORNING_ENABLED: bool | None = None
+    DISCORD_MORNING_TIME: Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")] | None = None
+    DISCORD_MORNING_EMPTY: bool | None = None
     DISCORD_TIMEZONE: Text | None = None
     SEASON_REMINDER: bool | None = None
     STORAGE_WARNING_PERCENT: Annotated[int, Field(ge=1, le=99)] | None = None
@@ -343,14 +348,8 @@ class Engine:
             require(cmd.ids, "対象を選択してください")
         if action == "cancel":
             require(len(cmd.ids) == 1, "予約を1件選択してください")
-            context = OVERRIDES.set(policy["settings"])
-            try:
-                with httpx.Client(timeout=12, trust_env=False) as client:
-                    epg = Epg(client, setting("EPG_URL", DEFAULT_EPG))
-                    row = cancel_future(db, epg, Runtime(self.root), cmd.ids[0])
-                return {"booking": {"reserve_id": row["reserve_id"], "state": row["state"]}}
-            finally:
-                OVERRIDES.reset(context)
+            row = self.cancel_reservation(db, policy, cmd.ids[0])
+            return {"booking": {"reserve_id": row["reserve_id"], "state": row["state"]}}
         if action == "approve":
             latest = db.execute("SELECT report FROM dry_runs ORDER BY id DESC LIMIT 1").fetchone()
             if not latest or json.loads(latest[0]).get("policy_revision", 0) != cmd.revision:
@@ -367,6 +366,20 @@ class Engine:
             mode = "manual"
         result = scan_engine(self.root, db, mode, no_calendar=setting("CALENDAR_ENABLED", "1") == "0", selected=selected)
         return {field: result[field] for field in ("run_id", "generated_at", "booking")}
+
+    def cancel_reservation(self, db, policy, reserve_id):
+        """The one cancellation path (Web and Discord). Its safety gates are enforced by cancel_future."""
+        require(setting("ADMIN_ALLOW_BOOKING") == "1", "ホストで予約操作が無効です")
+        context = OVERRIDES.set(policy["settings"])
+        try:
+            with self.http() as client:
+                return cancel_future(db, Epg(client, setting("EPG_URL", DEFAULT_EPG)), Runtime(self.root), reserve_id)
+        finally:
+            OVERRIDES.reset(context)
+
+    @staticmethod
+    def http():
+        return httpx.Client(timeout=12, trust_env=False)
 
     def mutate(self, cmd):
         if cmd.operation == "stop":
@@ -426,7 +439,7 @@ class Engine:
                     ZoneInfo(values["DISCORD_TIMEZONE"])
                 except (ValueError, ZoneInfoNotFoundError):
                     raise SourceError("IANAタイムゾーンを指定してください") from None
-            if values.get("DISCORD_DAILY_ENABLED"):
+            if values.get("DISCORD_DAILY_ENABLED") or values.get("DISCORD_MORNING_ENABLED"):
                 require(setting("DISCORD_ALLOW_DAILY") == "1", "ホストで定期通知が無効です")
             policy["settings"].update(values)
             return

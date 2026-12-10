@@ -5,6 +5,7 @@ POLICY_NAMES = {"favorite": "お気に入り", "priority": "優先", "record": "
                 "automatic": "おまかせ", "low": "低優先", "exclude": "除外"}
 CHOICES = {"series": "録画（シリーズ）", "priority": "優先", "first": "録画（第1話だけ）",
            "ignore": "除外（興味なし）", "later": "あとで"}
+CONFLICT_CHOICES = {"a": "A優先", "b": "B優先", "both": "両方代替枠で"}
 LATER_HINT = "現在の方針は変更しません。未回答の作品は初回放送の24時間前以降、初回通知から4時間以上経過すると、再通知が有効な場合に1回だけ通知します。放送予定が未確認の場合は再通知しません。"
 IGNORE_HINT = "この作品の新作・初回放送前の通知は停止します。Webで方針を変更できます。別作品として検知した続編は別の通知対象です。"
 REASON_LABELS = {
@@ -96,7 +97,9 @@ REASON_LABELS = {
     "episode_record": "この話は録画に設定",
     "work_preference": "作品の録画方針",
     "series_preference": "シリーズの録画方針",
-    "attribute_preference": "ジャンル・年齢の録画方針"
+    "attribute_preference": "ジャンル・年齢の録画方針",
+    "conflict_choice_priority": "競合確認で優先に設定",
+    "conflict_choice_alternate": "競合確認で代替枠を選択"
 }
 
 

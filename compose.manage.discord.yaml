@@ -15,6 +15,7 @@ services:
       ARMS_DISCORD_USERS: "${ARMS_DISCORD_USERS:?Set allowed Discord user IDs}"
       ARMS_DISCORD_EXTERNAL_ALERTS: "${ARMS_DISCORD_EXTERNAL_ALERTS:-}"
       ARMS_DISCORD_ALLOW_DAILY: "${ARMS_DISCORD_ALLOW_DAILY:-0}"
+      ARMS_WEB_URL: "${ARMS_WEB_URL:-}"
     secrets:
       - discord_api
   discord:
