@@ -2,18 +2,18 @@
 
 const pages = {
   dashboard:['ダッシュボード','録画予定とシステムの状態'],
-  library:['作品ライブラリ','作品・シーズン別の収集状況'],
+  library:['作品ライブラリ','作品・シーズン別の収録状況'],
   recordings:['録画管理','録画予定、履歴、代替放送枠'],
   review:['確認・重複排除','照合根拠と確認が必要な放送枠'],
-  trial:['Trial','承認された試験録画の進捗'],
+  trial:['試験運用','承認された試験録画の進捗'],
   system:['システム','接続状態と読み取り専用の設定情報'],
 };
-const labels = {reserved:'予約済み',recording:'録画中',recorded:'録画済み',encoding:'変換中',completed:'収録完了',
+const labels = {reserved:'予約済み',recording:'録画中',recorded:'録画完了（変換前）',encoding:'変換中',completed:'収録済み',
   collected:'収録済み',failed:'録画失敗',waiting_rerun:'再放送待ち',review:'確認待ち',uncertain:'予約結果未確認',
   cancel_uncertain:'取消結果未確認',rejected:'予約拒否',cancelled:'取消済み',submitting:'予約送信中',
   alternative:'代替枠',missing:'未収録',unknown:'不明',available:'受信可',unavailable:'受信不可',
-  dry_run:'Dry Run',manual:'手動予約',trial:'Trial',auto:'Auto',monitoring:'監視稼働中',finished:'試験終了',
-  stale:'監視情報が古い',snapshot:'同期結果あり',high:'高',medium:'中',low:'低'};
+  dry_run:'プレビューのみ（予約は書き込みません）',manual:'手動予約',trial:'試験運用（承認済みの枠を予約します）',auto:'自動録画（対象の枠を自動で予約します）',monitoring:'監視稼働中',finished:'試験終了',
+  stale:'監視情報が古い',snapshot:'同期結果あり',high:'高信頼',medium:'中信頼',low:'低信頼'};
 const reasons = {
   calendar_station_time_title:'しょぼいカレンダーの局・時刻・作品名が一致',
   episode_already_reserved_elsewhere:'同一話を別の放送枠で予約済み',
@@ -34,7 +34,8 @@ const reasons = {
 };
 const content = document.querySelector('#content');
 const safe = (value) => String(value ?? '').replace(/[&<>"']/g, x => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
-const text = (value) => value === null || value === undefined || value === '' ? '未確認' : safe(value);
+const text = (value) => value === null || value === undefined || value === '' || (typeof value === 'number' && !Number.isFinite(value)) ? '未確認' : safe(value);
+const episodeName = value => typeof value === 'string' ? value.replace(/#(\d+(?:\.\d+)?)/g, '第$1話') : value;
 const count = (value) => Number.isFinite(value) ? value.toLocaleString('ja-JP') : '—';
 const status = (value) => labels[value] || value || '未確認';
 const workerState = (value) => ({done:'変換完了',working:'変換中',queued:'待機中',failed:'変換失敗',cancelled:'中止',ambiguous:'照合待ち'})[value] || value;
@@ -76,7 +77,7 @@ function timing(row) {
   return `${formatDate(row.start_at)}${row.end_at ? '–'+formatDate(row.end_at,'time') : ''}`;
 }
 function shortRow(row) {
-  return `<div class="row"><div><b>${text(row.name)}</b><p class="sub">${safe(timing(row))} · ${text(row.channel)}</p></div>${statePill(row.state)}</div>`;
+  return `<div class="row"><div><b>${text(episodeName(row.name))}</b><p class="sub">${safe(timing(row))} · ${text(row.channel)}</p></div>${statePill(row.state)}</div>`;
 }
 function checkConnections(data) {
   if (data.demo) return '<p class="sub">デモでは外部サービスに接続しません。</p>';
@@ -89,11 +90,11 @@ function checkConnections(data) {
 }
 function dashboard(data) {
   const next = data.upcoming[0];
-  const metrics = [['収録完了',data.counts.completed],['収集作品',data.counts.works],['重複回避',data.counts.duplicates],
+  const metrics = [['収録済み',data.counts.completed],['収録済み作品',data.counts.works],['重複回避',data.counts.duplicates],
     ['録画失敗・再放送待ち',data.counts.failures],['話数未確定・低信頼',data.counts.unidentified]];
   return heading(...pages.dashboard, statePill(data.service)+pill(data.mode,'ok')+pill('検出 '+count(data.counts.detected_works)+' 作品')) +
     (data.data_stale ? '<p class="replica-warning" role="status">データが古くなっています。最後に正常取得した情報を表示しています。</p>' : '') +
-    `<section class="hero"><div><p class="hero-label">次回録画</p><h2>${next?text(next.name):'予定はありません'}</h2>
+    `<section class="hero"><div><p class="hero-label">次回録画</p><h2>${next?text(episodeName(next.name)):'予定はありません'}</h2>
     <p class="hero-time">${next?`${safe(timing(next))} · ${text(next.channel)}`:'EPG と予約台帳の同期結果を表示しています。'}</p></div>
     <a href="#recordings">録画予定 ↗</a></section>` +
     `<div class="metrics grid">${metrics.map(([name,value])=>`<section class="metric"><small>${safe(name)}</small><strong>${count(value)}</strong></section>`).join('')}</div>` +
@@ -108,7 +109,7 @@ function dashboard(data) {
 function button(text, attrs='') {return `<button class="control" type="button" ${attrs}>${safe(text)}</button>`;}
 function library(data) {
   return heading(...pages.library) + `<div class="filters"><input id="search" aria-label="作品名検索" type="search" placeholder="作品名を検索">
-    <label>収集状況<select id="filter"><option value="">すべて</option><option value="collected">収録あり</option><option value="scheduled">録画予定あり</option>
+    <label>収録状況<select id="filter"><option value="">すべて</option><option value="collected">収録済みあり</option><option value="scheduled">予約済みあり</option>
     <option value="missing">未収録あり</option></select></label><label>初出年<select id="era"><option value="">すべて</option>
     <option value="new">新作</option><option value="old">旧作</option><option value="unknown">初出年不明</option></select></label></div>
     <p class="sub" id="matches" aria-live="polite"></p><div class="library-grid grid" id="works"></div><div id="more-works" class="load-more"></div>`;
@@ -119,8 +120,8 @@ function workCard(work) {
     ${list(season.episodes.map(episode => `<div class="row"><span>第${safe(episode.number)}話${episode.subtitle?' · '+safe(episode.subtitle):''}${episode.variant==='standard'?'':' · '+safe(episode.variant)}</span>${statePill(episode.state)}</div>`),'確認できた話数がありません。')}</section>`).join('');
   return `<details class="card work"><summary><div class="tags">${pill(eraNames[work.era])}${work.year?pill(work.year+'年'):''}</div><h2 class="title-text">${safe(work.title)}</h2>
     <p class="sub">総話数 ${work.total === null ? '不明' : count(work.total)} · 把握済み ${count(work.observed)}話</p>
-    <progress aria-label="把握済み話数に対する収録進捗" value="${work.collected}" max="${Math.max(work.observed,1)}"></progress>
-    <p class="sub">収録 ${work.collected}話　予定 ${work.scheduled}話　未収録 ${work.missing}話</p></summary><div class="details stack">${detail}</div></details>`;
+    <progress aria-label="把握済み話数に対する収録進捗" value="${Number.isFinite(work.collected)?work.collected:0}" max="${Number.isFinite(work.observed)?Math.max(work.observed,1):1}"></progress>
+    <p class="sub">収録済み ${count(work.collected)}話　予約済み ${count(work.scheduled)}話　未収録 ${count(work.missing)}話</p></summary><div class="details stack">${detail}</div></details>`;
 }
 function setupLibrary(data) {
   const search=document.querySelector('#search'), filter=document.querySelector('#filter'), era=document.querySelector('#era');
@@ -152,16 +153,21 @@ function reasonList(row) {
 function infoFor(row) {
   const job=row.qnap_worker || {};
   const drop=row.epg_drop_counts || {};
-  return [['予約ID',row.reserve_id],['録画ID',row.recorded_id],['識別信頼度',status(row.identity?.confidence)],
-    ['録画実尺（秒）',row.media_details?.ts?.seconds ?? job.source_seconds],['ドロップ数',drop.dropCnt],
-    ['TS 容量',bytes(row.ts_bytes ?? row.files?.find(x=>x.type==='ts')?.size)],
+  const items = [['予約ID',row.reserve_id],['識別信頼度',status(row.identity?.confidence)]];
+  const hasMedia = ['recorded','encoding','completed','collected'].includes(row.state || row.decision)
+    || row.recorded_id != null || row.ts_bytes != null || row.media_details?.ts != null;
+  if (hasMedia) items.push(['録画ID',row.recorded_id],
+    ['録画実尺（秒）',row.media_details?.ts?.seconds ?? job.source_seconds],
+    ['ドロップ数',drop.dropCnt],['TS 容量',bytes(row.ts_bytes ?? row.files?.find(x=>x.type==='ts')?.size)]);
+  if (job.state || row.mp4_bytes != null || row.files?.some(x=>x.type==='encoded')) items.push(
     ['MP4 容量',bytes(row.mp4_bytes ?? row.files?.find(x=>x.type==='encoded')?.size)],
-    ['QNAP 変換',workerState(job.state)],['変換時間（秒）',job.elapsed_seconds],
-    ['整合性',row.integrity_verified===true?'確認済み':row.integrity_verified===false?'検査不合格':'未確認']];
+    ['QNAP 変換',workerState(job.state)],['変換時間（秒）',job.elapsed_seconds]);
+  if (hasMedia) items.push(['整合性',row.integrity_verified===true?'確認済み':row.integrity_verified===false?'検査不合格':'未確認']);
+  return items;
 }
 function record(row) {
   const drop=row.epg_drop_counts;
-  return `<details class="record"><summary>${text(row.name)} ${statePill(row.state||row.decision)}</summary><div class="record-detail">
+  return `<details class="record"><summary>${text(episodeName(row.name))} ${statePill(row.state||row.decision)}</summary><div class="record-detail">
   <p class="sub">${safe(timing(row))} · ${text(row.channel)}</p>${kv(infoFor(row))}${drop?kv([['エラー',drop.errorCnt],['スクランブル',drop.scramblingCnt]]):''}
   ${reasonList(row)}${link(row.link)}</div></details>`;
 }
@@ -188,7 +194,7 @@ function calendar(rows, offset=0) {
     <strong>${formatDate(day,'date')} から7日間</strong>${button('次の週',`id="week-next" ${+day+7*86400000>+last?'disabled':''}`)}</div>`;
   return controls + `<div class="calendar">${Array.from({length:7},(_,i)=>{
     const date=new Date(+day+i*86400000), slots=rows.filter(r=>dateKey(r.start_at)===dateKey(date));
-    return `<section><h3>${safe(formatDate(date,'date'))}</h3>${slots.length?slots.map(row=>`<p>${formatDate(row.start_at,'time')} ${text(row.name)}</p>`).join(''):'<p class="quiet">予定なし</p>'}</section>`;
+    return `<section><h3>${safe(formatDate(date,'date'))}</h3>${slots.length?slots.map(row=>`<p>${formatDate(row.start_at,'time')} ${text(episodeName(row.name))}</p>`).join(''):'<p class="quiet">予定なし</p>'}</section>`;
   }).join('')}</div>`;
 }
 function tunerList(tuners) {
@@ -217,13 +223,13 @@ function review(data) {
 }
 function channel(row) {
   return `<details class="record"><summary>${text(row.name)} <span class="sub">${text(row.type)}</span> ${statePill(row.reception)}</summary>
-    ${kv([['チャンネルID',row.id],['契約',row.subscription==='subscribed'?'契約確認済み':row.subscription==='unsubscribed'?'未契約':'未確認'],
-    ['除外',row.excluded?'対象外':'対象'],['無料 / 有料の観測',`${row.observed_free} / ${row.observed_paid}`]])}${reasonList(row)}</details>`;
+    ${kv([['チャンネルID',row.id],['契約',row.subscription==='free'?'無料':row.subscription==='subscribed'?'契約あり':row.subscription==='unsubscribed'?'契約なし':'未確認'],
+    ['録画対象',row.excluded?'対象外':'対象'],['無料 / 有料の観測',`${text(row.observed_free)} / ${text(row.observed_paid)}`]])}${reasonList(row)}</details>`;
 }
 function setupReview(data) {
-  const dupe=row=>`<section class="record"><div class="row"><b>${text(row.name)}</b>${statePill(row.decision)}</div>
-    <p class="sub">${safe(timing(row))} · ${text(row.channel)}</p><p>対応先 ${text(row.related)}</p>${reasonList(row)}${link(row.link)}</section>`;
-  const unclear=row=>`<section class="record"><div class="row"><b>${text(row.name)}</b>${statePill(row.identity?.confidence)}</div>
+  const dupe=row=>`<section class="record"><div class="row"><b>${text(episodeName(row.name))}</b>${statePill(row.decision)}</div>
+    <p class="sub">${safe(timing(row))} · ${text(row.channel)}</p><p>対応先 ${text(episodeName(row.related))}</p>${reasonList(row)}${link(row.link)}</section>`;
+  const unclear=row=>`<section class="record"><div class="row"><b>${text(episodeName(row.name))}</b>${statePill(row.identity?.confidence)}</div>
     <p class="sub">${safe(timing(row))} · ${text(row.channel)}</p><p>${text(reasons[row.unresolved_reason]||row.unresolved_reason)}</p>${reasonList(row)}${link(row.link)}</section>`;
   bindTabs(i=>[()=>deferred(data.duplicates,dupe),()=>deferred(data.unidentified,unclear),
     ()=>deferred(data.failed,record),()=>deferred(data.channels,channel)][i]());
@@ -241,18 +247,17 @@ function trial(data) {
       const observed=group.observation.alternatives?.find(a=>a.program_id===slot.program_id);
       const proven=group.proof.some(p=>p.program_id===slot.program_id);
       return `<div class="alt"><b>代替枠 · ${text(slot.channel)}</b><p class="sub">${safe(timing(slot))}</p>
-      ${pill(proven?'収録完了後の抑止を確認':observed?.live_reservation?'予約あり':observed?'予約なしを観測':'未観測',proven?'ok':'')}${' '+link(slot.link)}</div>`;
+      ${pill(proven?'収録済みになった後の抑止を確認':observed?.live_reservation?'予約あり':observed?'予約なしを観測':'未観測',proven?'ok':'')}${' '+link(slot.link)}</div>`;
     }).join('');
-    return `<section class="card"><div class="row"><div><h2 class="title-text">${text(row.name)}</h2><p class="sub">${safe(timing(row))} · ${text(row.channel)}</p></div><div class="tags">
+    return `<section class="card"><div class="row"><div><h2 class="title-text">${text(episodeName(row.name))}</h2><p class="sub">${safe(timing(row))} · ${text(row.channel)}</p></div><div class="tags">
       ${pill(state==='completed'?'試験成功':['failed','waiting_rerun','rejected'].includes(state)?'試験失敗':'未検証',state==='completed'?'ok':'')}${statePill(state)}</div></div>
-      ${stepsHtml}${kv([['予約ID',row.reserve_id],['TS',row.ts_bytes?bytes(row.ts_bytes):'未確認'],
-      ['QNAP',workerState(row.qnap_worker?.state)],['MP4',row.mp4_bytes?bytes(row.mp4_bytes):'未確認']])}
+      ${stepsHtml}${kv(infoFor(row))}
       <p class="sub">${safe(evidence)}</p>${alts}
       <details><summary>録画品質・履歴</summary>${kv(infoFor(row))}${reasonList(row)}
       <ul class="trace">${group.events.map(e=>`<li>${formatDate(e.time_ms)} · ${safe(status(e.state))} · ${safe(reasons[e.reason]||e.reason)}</li>`).join('')}</ul></details>${link(row.link)}
       </section>`;
   });
-  return heading(...pages.trial,pill(data.approval_run?('Dry Run #' + data.approval_run):'承認記録なし'))+
+  return heading(...pages.trial,pill(data.approval_run?('プレビュー実行ID ' + data.approval_run):'承認記録なし'))+
     `<p class="sub tab-wrap">最終観測 ${formatDate(data.last_observation)} ${data.final_available?'<a href="/ui/trial-report">最終レポート ↗</a>':''}</p>
      <div class="stack">${items.join('')||'<p class="empty">試験記録はありません。</p>'}</div>`;
 }
@@ -260,9 +265,9 @@ function system(data) {
   const cfg=data.settings;
   return heading(...pages.system,statePill(data.service))+
     `<div class="dashboard-grid grid"><div class="stack">${card('運用設定',kv([['運用モード',status(data.mode)],['UI',cfg.ui],['監視側 ARMs',cfg.worker],
-      ['Auto',cfg.auto?'有効':'無効'],['同期間隔',data.interval+' 秒'],['容量下限',bytes(cfg.min_free)],['変換プロファイル',cfg.encode],['元TS',cfg.retain_ts?'保持':'未設定'],
-      ['試験の累積上限',cfg.trial_limit+' 試行'],['予約停止マーカー',data.stopped?'あり':'なし']])+
-      '<p class="sub">Trial は承認済みの通常無料枠を対象に、空き容量・チューナー・既存予約を照合します。受信不可・除外局・契約未確認の有料枠は対象外です。</p>')}
+      ['自動録画',cfg.auto?'有効':'無効'],['同期間隔',text(data.interval)+' 秒'],['容量下限',bytes(cfg.min_free)],['変換プロファイル',cfg.encode],['元TS',cfg.retain_ts?'保持':'未設定'],
+      ['試験の累積上限',text(cfg.trial_limit)+' 試行'],['予約停止マーカー',data.stopped?'あり':'なし']])+
+      '<p class="sub">試験運用は承認済みの通常無料枠を対象に、空き容量・チューナー・既存予約を照合します。受信不可・除外局・契約未確認の有料枠は対象外です。</p>')}
       ${card('チャンネル設定',`<div id="channel-list">${deferred(data.channels,channel)}</div>`)}
       </div><div class="stack">${card('API・共有の接続',checkConnections(data))}
       ${card('警告・カレンダー照合',list([...(data.warnings||[]),...(data.calendar.errors||[]).map(e=>e.command+' · '+e.message)].map(s=>text(s)),'最新スキャンに警告はありません。'))}
@@ -318,4 +323,8 @@ navigate();
 
 fetch('/admin/session', {cache:'no-store'}).then(response => {
   if (response.ok) document.querySelector('#manage-link').hidden = false;
+}).catch(() => {});
+
+fetch('/ui/api/system', {cache:'no-store'}).then(r => r.ok ? r.json() : null).then(data => {
+  if (data) document.querySelector('#ui-version').textContent = data.settings?.ui ? 'v' + data.settings.ui : 'バージョン未確認';
 }).catch(() => {});

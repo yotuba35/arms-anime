@@ -17,6 +17,7 @@ const tabNames = {monitor:'ホーム',library:'作品',recordings:'録画',revie
 const preferenceNames = {favorite:'お気に入り',priority:'優先',record:'録画する',automatic:'おまかせ',low:'低優先',exclude:'除外'};
 let csrf = '', state = null, tab = 'monitor', poll = null;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
+const episodeName = value => typeof value === 'string' ? value.replace(/#(\d+(?:\.\d+)?)/g, '第$1話') : value;
 const jst = new Intl.DateTimeFormat('ja-JP', {timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',
   weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const when = value => {
@@ -25,15 +26,15 @@ const when = value => {
 };
 const notify = (text, error = false) => { message.textContent = text; message.dataset.error = error; };
 const status = value => ({
-  'dry-run':'プレビューのみ',trial:'試験運用',auto:'自動録画',running:'処理中',done:'完了',error:'エラー',
-  candidate:'録画候補',alternative:'代替放送枠',reserved:'予約済み',recorded:'録画済み',
-  recording:'録画中',encoding:'変換中',collected:'収録済み',completed:'収録完了',review:'確認待ち',
+  'dry-run':'プレビューのみ（予約は書き込みません）',trial:'試験運用（承認済みの枠を予約します）',auto:'自動録画（対象の枠を自動で予約します）',running:'処理中',done:'完了',error:'エラー',
+  candidate:'録画候補',alternative:'代替放送枠',reserved:'予約済み',recorded:'録画完了（変換前）',
+  recording:'録画中',encoding:'変換中',collected:'収録済み',completed:'収録済み',review:'確認待ち',
   failed:'録画失敗',waiting_rerun:'再放送待ち',operator_review:'話数の確認待ち',
   operator_excluded:'録画対象外',access_review:'受信・契約の確認待ち',channel_excluded:'チャンネル対象外',
-  available:'受信可', unavailable:'受信不可', unknown:'未確認', subscribed:'契約あり',unsubscribed:'契約なし',
+  available:'受信可', unavailable:'受信不可', unknown:'未確認', free:'無料',subscribed:'契約あり',unsubscribed:'契約なし',
   confirmed:'確認済み',uncertain:'予約結果未確認',cancelled:'取消済み',
 })[value] || value;
-const recording = value => ({uncollected:'未収録',reserved:'予約済み',recording:'録画中',success:'録画成功',failed:'録画失敗',corrupt:'ファイル破損',deleted:'意図的削除',review:'確認待ち'})[value] || value;
+const recording = value => ({uncollected:'未収録',reserved:'予約済み',recording:'録画中',success:'録画完了',failed:'録画失敗',corrupt:'ファイル破損',deleted:'意図的削除',review:'確認待ち'})[value] || value;
 const encoding = value => ({not_started:'未実施',queued:'待機中',running:'変換中',success:'変換成功',failed:'変換失敗',cancelled:'変換取消',not_applicable:'対象外'})[value] || value;
 const panel = (title, body) => `<section class="card manage-panel"><h2>${escape(title)}</h2>${body}</section>`;
 const button = (title, action, disabled = false) => `<button type="button" data-action="${action}" ${disabled ? 'disabled' : ''}>${escape(title)}</button>`;
@@ -143,7 +144,7 @@ function monitor() {
      ${state.auto_safety.reason && (enabled || state.settings.DISCORD_PAUSED) ? escape(holdReasons[state.auto_safety.reason] || '新規予約を保留中') : ''}</p>
      <div class="manage-actions">${enabled ? button('自動録画を停止', 'stop') : button('自動録画を開始', 'start-auto', !state.can_auto || !state.can_book)}
      ${button('録画予定のプレビュー', 'dry-run', job.status === 'running')}${button('最新情報に更新', 'sync', job.status === 'running')}</div>`) +
-    panel('次の録画', `<p>${next ? escape([next.name,next.channel,when(next.start_at)].filter(Boolean).join(' · ')) : '予定なし'}</p>
+    panel('次の録画', `<p>${next ? escape([episodeName(next.name),next.channel,when(next.start_at)].filter(Boolean).join(' · ')) : '予定なし'}</p>
        <p class="sub">最終同期 ${escape(state.last_sync ? when(state.last_sync) : '未同期')}</p>`) +
     autoSafety(state.auto_safety) +
     panel('ストレージ', state.storage_health?.capacity && state.storage_health?.free != null ?
@@ -155,19 +156,19 @@ function monitor() {
 }
 
 function rowLabel(row) {
-  return `<strong>${escape(row.name)}</strong><small>${escape(row.channel)} · ${escape(when(row.start_at))} · ${escape(status(row.decision))}</small>
+  return `<strong>${escape(episodeName(row.name))}</strong><small>${escape(row.channel)} · ${escape(when(row.start_at))} · ${escape(status(row.decision))}</small>
     <small>識別 ${escape(row.identity.title || '作品名未確定')} · ${row.identity.episode ? `第${escape(row.identity.episode)}話` : '話数未確定'}</small>`;
 }
 
 function recordings() {
-  const options = state.broadcasts.map(row => `<label class="manage-row" data-search="${escape(row.name)}"><input name="selected" value="${row.program_id}" type="checkbox" ${['candidate','alternative'].includes(row.decision) ? '' : 'disabled'}><span>${rowLabel(row)}
+  const options = state.broadcasts.map(row => `<label class="manage-row" data-search="${escape(episodeName(row.name))}"><input name="selected" value="${row.program_id}" type="checkbox" ${['candidate','alternative'].includes(row.decision) ? '' : 'disabled'}><span>${rowLabel(row)}
     ${row.evidence?.length ? `<small>${escape(row.evidence.join(' · '))}</small>` : ''}${row.preference ? `<small>録画方針 ${escape(preferenceNames[row.preference.value])} · ${escape(row.preference.reason)}</small>` : ''}${row.simulation?.state === "selected" ? "<small>プレビューで選択</small>" : ""}${row.simulation?.reason ? `<small>保留 ${escape(holdReasons[row.simulation.reason] || row.simulation.reason)}</small>` : ''}${row.primary_id ? `<small>主枠 #${row.primary_id}</small>` : ''}</span></label>`).join('');
   return panel('候補・代替放送枠・重複判定', `<form class="manage-form" data-form="approve">
       ${input('query','番組名で絞り込む','','search')}
       <div class="manage-list">${options || '同期後に候補が表示されます。'}</div>
       ${state.run && state.revision !== state.synced_revision ? '<p class="sub">変更を反映するにはホームで最新EPGと同期してください。</p>' : ''}
       <div class="manage-actions"><button type="submit" ${state.can_book && !state.stopped && state.revision === state.synced_revision ? '' : 'disabled'}>選択した放送枠を予約承認</button>${button('作品・話数の判定を修正', 'to-library')}</div></form>`) +
-    panel('ARMsの予約と録画結果', state.bookings.map(row => `<div class="manage-row"><div><strong>${escape(row.name)}</strong><small>${escape(recording(row.recording_state))} · ${escape(encoding(row.encoding_state))} · 予約 #${escape(row.reserve_id || '未確定')}</small>
+    panel('ARMsの予約と録画結果', state.bookings.map(row => `<div class="manage-row"><div><strong>${escape(episodeName(row.name))}</strong><small>${escape(recording(row.recording_state))} · ${escape(encoding(row.encoding_state))} · 予約 #${escape(row.reserve_id || '未確定')}</small>
       ${row.ts_bytes || row.mp4_bytes || row.qnap_worker ? `<small>TS ${escape(row.ts_bytes ?? '未確認')} B${row.ts_integrity_verified === true ? '（確認済み）' : ''} · MP4 ${escape(row.mp4_bytes ?? '未確認')} B</small>` : ''}
       <div class="manage-actions">${row.state === 'reserved' && state.can_book && state.stopped && row.reserve_id ? button('予約を取り消す', 'cancel-' + row.reserve_id) : ''}
       ${['failed','corrupt'].includes(row.recording_state) && row.reserve_id ? button('再収集を指定', 'retry-' + row.reserve_id) : ''}
@@ -190,7 +191,7 @@ function channels() {
   const options = state.channels.map(row => {
     const p = row.policy || {};
     return `<label class="manage-row" data-search="${escape(row.name)}"><input name="selected" value="${row.id}" type="checkbox"><span><strong>${escape(row.name)}</strong>
-      <small>${escape(row.type)} · ${p.excluded ? '無効' : '有効'} · 受信 ${escape(status(p.reception || row.reception))} · 契約 ${escape(status(p.subscription || row.subscription))} · 実視聴 ${escape(status(p.viewing || 'unknown'))}</small></span></label>`;
+      <small>${escape(row.type)} · ${p.excluded ? '無効' : '有効'} · 受信 ${escape(status(p.reception || row.reception))} · 契約 ${escape(status(row.subscription === 'free' ? 'free' : p.subscription || row.subscription))} · 実視聴 ${escape(status(p.viewing || 'unknown'))}</small></span></label>`;
   }).join('');
   const unchanged = ['','変更しない'];
   return panel('チャンネルを選択して設定', `<form class="manage-form" data-form="channels">
