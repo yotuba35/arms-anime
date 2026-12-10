@@ -33,15 +33,38 @@ CREATE TABLE IF NOT EXISTS attribute_preferences (
 """
 
 
-def load_catalog(db):
+def load_catalog(db, *, raw=False):
     works = {key: {"title": title, "series": series, "policy": policy, "scope": scope, "generation": generation}
              for key, series, title, policy, scope, generation in db.execute(
                  "SELECT id, series_id, title, policy, scope, generation FROM catalog_works")}
     observations = {}
-    for work, source, raw, updated in db.execute(
+    for work, source, payload, updated in db.execute(
         "SELECT work_id,source,payload,updated FROM catalog_observations"
     ):
-        observations.setdefault(work, {})[source] = json.loads(raw) | {"updated": updated}
+        observations.setdefault(work, {})[source] = json.loads(payload) | {"updated": updated}
+    if not raw:
+        from .policy import load
+        from .merge import canonical
+        _, legacy = load(db)
+        aliases = legacy["aliases"]
+        original = dict(works)
+        for source in sorted(aliases):
+            target = canonical(source, aliases)
+            if source not in original or target not in works:
+                continue
+            for field in ("policy", "scope", "series"):
+                if works[target].get(field) is None:
+                    works[target][field] = original[source].get(field)
+            target_obs = observations.setdefault(target, {})
+            for provider, data in list(observations.get(source, {}).items()):
+                if provider not in target_obs:
+                    target_obs[provider] = data
+                else:
+                    # Keep provider payloads, and combine facts even when both sides have the same provider.
+                    target_obs[provider + ":" + source] = data
+                    target_obs[provider] = target_obs[provider] | {"facts": [*target_obs[provider].get("facts", []), *data.get("facts", [])]}
+        works = {work: entry for work, entry in works.items() if canonical(work, aliases) == work}
+        observations = {work: entry for work, entry in observations.items() if canonical(work, aliases) == work}
     return {"works": works, "observations": observations,
             "series": {key: {"title": title, "policy": policy} for key, title, policy in db.execute(
                 "SELECT s.id,s.title,p.policy FROM catalog_series s LEFT JOIN series_preferences p ON s.id=p.series_id")},
@@ -65,6 +88,9 @@ def resolution(policy, identity, explicit=None):
 
 
 def work_preference(policy, work):
+    from .merge import canonical, effective_policy
+    work = canonical(work, policy.get("aliases", {}))
+    policy = effective_policy(policy)
     catalog = policy.get("catalog", {})
     entry = catalog.get("works", {}).get(work, {})
     individual = entry.get("policy")

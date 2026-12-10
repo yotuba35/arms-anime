@@ -54,6 +54,8 @@ def scan(no_calendar=False, mode="dry-run"):
 
 def scan_engine(path, db, mode, no_calendar=False, selected=()):
     revision, policy = load(db)
+    from .merge import effective_policy
+    policy = effective_policy(policy)
     policy["catalog"] = load_catalog(db)
     overrides = OVERRIDES.set(policy["settings"])
     try:

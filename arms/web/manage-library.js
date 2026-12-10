@@ -27,7 +27,7 @@ const workLibrary = (() => {
     const byId = new Map();
     const mergedTitles = new Map();
     for (const [old, target] of Object.entries(state.aliases || {})) {
-      const title = state.works?.[old]?.title || catalog.works?.[old]?.title;
+      const title = state.original_titles?.[old] || state.works?.[old]?.title || catalog.works?.[old]?.title;
       if (!title) continue;
       if (!mergedTitles.has(target)) mergedTitles.set(target, []);
       mergedTitles.get(target).push(title);
@@ -534,10 +534,22 @@ const workLibrary = (() => {
     });
   }
 
+  function duplicates() {
+    const summary = row => `<p><b>${escape(row.title)}</b> <code>${escape(row.id)}</code><br>観測 ${row.episodes}話 · 収録 ${row.collected}話 · 最終放送 ${escape(when(row.latest))}<br>方針 ${escape(labels[row.policy] || '未設定')} · ${row.scope === 'first' ? '第1話のみ' : '全話'}</p>`;
+    const mergeForm = (source, target, label) => `<form data-form="merge"><input type="hidden" name="candidate" value="1"><input type="hidden" name="work" value="${attr(source.id)}"><input type="hidden" name="target" value="${attr(target.id)}"><button type="submit">${escape(label)}</button></form>`;
+    const candidates = state.duplicate_candidates || [];
+    const history = state.merge_history || [];
+    const candidateCard = pair => `<article class="card"><p>${escape(pair.reason)}</p>${summary(pair.source)}<p>↓ 統合先 ${pair.recommended ? '（推奨：しょぼいカレンダー）' : '（確認してください）'}</p>${summary(pair.target)}${mergeForm(pair.source,pair.target,'この組を統合')}<details><summary>逆方向に統合</summary><p>しょぼいカレンダーからEPG作品への統合は推奨しません。</p>${mergeForm(pair.target,pair.source,'逆方向に統合')}</details></article>`;
+    return `<section class="card manage-panel"><h2>重複作品の候補 (${candidates.length})</h2><p class="sub">同名でも別作品・続編の場合があります。話数と収録状況をご確認ください。統合先の明示方針を優先し、未設定なら統合元を引き継ぎます。</p>
+      ${candidates.slice(0,3).map(candidateCard).join('') || '<p>現在、重複候補はありません。</p>'}
+      ${candidates.length > 3 ? `<details><summary>残り ${candidates.length - 3}組の候補を表示</summary>${candidates.slice(3).map(candidateCard).join('')}</details>` : ''}
+      <details><summary>統合履歴 (${history.length})</summary><p class="sub">取り消しで元の話・収録履歴・観測データ・方針を再表示します。統合後に統合先へ追加された情報は統合先に残ります。関連する統合は新しい順に取り消してください。</p>${[...history].reverse().map(row => `<article><p>${escape(row.source_title || row.source)} → ${escape(row.target_title || row.target)} · ${escape(when(row.at))} · ${row.active ? '統合中' : '取り消し済み'}</p>${row.active ? `<form data-form="unmerge"><input type="hidden" name="work" value="${attr(row.source)}"><button type="submit">統合を取り消す</button></form>` : ''}</article>`).join('') || '<p>履歴はありません。旧版の統合は取り消し対象外です。</p>'}</details></section>`;
+  }
+
   function mount() {
     if (!root?.isConnected) {
       content.innerHTML = `<div class="work-library">
-        <div class="work-list-side">
+        <div class="work-list-side"><div class="work-duplicates"></div>
           <section class="work-toolbar" aria-label="作品を絞り込む">
             <label class="work-search"><span aria-hidden="true">⌕</span><input type="search" name="work-query" aria-label="作品名・別名で検索" placeholder="作品名・別名で検索" value="${attr(view.query)}"></label>
             <div class="work-filter-chips">${Object.entries(filters).map(([key,label])=>`<button type="button" data-work-filter="${key}" aria-pressed="${view.filter===key}" ${key === 'record' ? 'title="お気に入り・優先・録画・低優先のいずれかを設定した作品"' : ''}>${label}</button>`).join('')}</div>
@@ -553,6 +565,7 @@ const workLibrary = (() => {
       root = content.querySelector('.work-library');
       wire();
     }
+    root.querySelector('.work-duplicates').innerHTML = duplicates();
     renderFilterOptions();
     drawList();
     detail();

@@ -19,7 +19,8 @@ def load(db):
 class WorkCatalog:
     def __init__(self, calendar, policy):
         self.calendar = calendar
-        self.policy = policy
+        from .merge import effective_policy
+        self.policy = effective_policy(policy)
 
     def match(self, *args):
         return self.calendar.match(*args)
@@ -33,7 +34,9 @@ class WorkCatalog:
         master = self.policy["works"].get(target, {})
         if not correction and target == original and not master.get("title"):
             return identity
-        title = correction.get("title") or master.get("title") or identity.title
+        title = (correction.get("title") or master.get("title")
+                 or (self.policy.get("catalog", {}).get("works", {}).get(target, {}).get("title") if target != original else None)
+                 or identity.title)
         episode = correction.get("episode")
         result = replace(identity, title=title, normalized_title=key(title), master_id=target,
                          season=correction.get("season", identity.season),

@@ -104,3 +104,8 @@
   .work-library .work-detail details>summary{min-height:44px;display:flex;align-items:center}
   .work-data .work-link{min-height:44px}
 }
+
+.work-duplicates code{overflow-wrap:anywhere;word-break:break-all}
+.work-duplicates article{margin-block:12px;padding:12px}
+.work-duplicates form{display:inline-block;margin:4px 0}
+.work-duplicates summary{cursor:pointer;min-height:44px}

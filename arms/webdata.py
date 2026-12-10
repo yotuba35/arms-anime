@@ -13,6 +13,9 @@ from .config import VERSION, encode_profile, setting
 from .recording_state import axes
 from .booking import entries, events
 from .identity import key
+from .policy import load
+from .preferences import load_catalog
+from .merge import project_rows
 from .operation import get_approval
 from .service import DEFAULT_EPG, DEFAULT_MIRAKURUN
 from .sources import JST, jst
@@ -125,6 +128,15 @@ def report_context(root, view):
                 "AND json_extract(metadata, '$.archive_metadata_valid')=1", (run,)
             ))
             recordings.extend(row | {"status": "collected", "present": True} for row in archives)
+        if table_exists(db, "admin_config"):
+            _, policy = load(db)
+            catalog = load_catalog(db)
+            broadcasts = project_rows(broadcasts, policy, catalog)
+            attempts = project_rows(attempts, policy, catalog)
+            recordings = project_rows(recordings, policy, catalog)
+            for episode in (approval or {}).get("plan", {}).get("episodes", []):
+                episode["primary"] = project_rows([episode["primary"]], policy, catalog)[0]
+                episode["alternatives"] = project_rows(episode["alternatives"], policy, catalog)
     progress = read_json(root / "phase2-trial-progress.json") or {}
     proof = read_json(root / "phase2-trial-rebroadcast-proof.json") or {}
     final = (root / "PHASE-2-TRIAL.md").is_file()
@@ -302,7 +314,7 @@ def build_view(view, report, attempts, approval, transitions, broadcasts, record
                       and r.get("id") not in owned_record_ids)
         owned = [row for row in attempts if axes(row)[0] == "success"]
         held = library([], owned, recordings, now.year)
-        completed_keys = {(r.get("identity", {}).get("tid") or r.get("identity", {}).get("normalized_title"),
+        completed_keys = {(r.get("work_id") or r.get("identity", {}).get("master_id") or r.get("identity", {}).get("tid") or r.get("identity", {}).get("normalized_title"),
                            r.get("identity", {}).get("season"), r.get("identity", {}).get("episode"))
                           for r in owned}
         return meta | {"upcoming": future[:5], "active": active,
@@ -373,7 +385,7 @@ def library(broadcasts, attempts, recordings, year, now=None, tabs=None):
         if not title or row.get("classification") == "unknown":
             continue
         work_id = row.get("work_id") or identity.get("master_id") or (f"syoboi:{identity['tid']}" if identity.get("tid") else f"epg:{identity.get('normalized_title') or key(title)}")
-        work = works.setdefault(work_id, {"title": title, "year": identity.get("year") or None, "seasons": {}})
+        work = works.setdefault(work_id, {"id": work_id, "title": title, "year": identity.get("year") or None, "seasons": {}})
         season = str(identity.get("season") or "unknown")
         episodes = work["seasons"].setdefault(season, {})
         state = ("collected" if row.get("recording_state") == "success" else None) or row.get("state") or row.get("decision") or row.get("status")

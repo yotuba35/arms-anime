@@ -27,7 +27,7 @@ BotはAPIの拒否理由を捨てて、すべて「保存できませんでし�
 
 ## 検証環境と結果
 
-原本は `/Users/nakandakarikenshiro/arms-verify/data/arm.sqlite` の既存ローカルコピー。
+原本は、本番DBの既存ローカルコピー。
 WALがないことを確認し、SQLiteのread-only / immutable接続からbackup APIで `data-c1/arm.sqlite` に複製した。
 原本のSHA-256が検証前後で一致した。`data-c1/` はGit管理対象外。
 

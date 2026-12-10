@@ -20,6 +20,7 @@ from .operation import Runtime, cancel_future, stop, utc_ms
 from .recording_state import axes, retry_allowed
 from .safety import DEFAULTS as SAFETY_DEFAULTS, jst_date, limits, observe, usage
 from .policy import episode_key, load
+from .merge import project_rows, effective_policy, duplicate_candidates
 from .preferences import load_catalog
 from .program_content import summaries as program_summaries
 from .service import DEFAULT_EPG, DEFAULT_MIRAKURUN, scan_engine, scan_lock
@@ -88,7 +89,7 @@ class Settings(Input):
 
 class Command(Input):
     operation: Literal["dry-run", "sync", "mode", "start", "stop", "settings", "channels",
-                       "work", "episode", "correct", "merge", "split", "approve", "cancel", "retry", "mark-deleted",
+                       "work", "episode", "correct", "merge", "unmerge", "split", "approve", "cancel", "retry", "mark-deleted",
                        "preference", "preferences", "series", "attribute", "classify"]
     revision: int = Field(ge=0)
     run: int | None = Field(default=None, gt=0)
@@ -154,13 +155,14 @@ def library_history(db, policy, records, known_works):
         work = aliases.get(work, work)
         owned = by_recorded_id.get(row.get("id"))
         if work not in known_works:
-            if not owned or row.get("programId") is None or owned.get("program_id") != row["programId"]:
+            if owned and row.get("programId") is not None and owned.get("program_id") == row["programId"]:
+                booked = owned.get("identity") or {}
+                booked_work = serialized_work_id(booked)
+                if booked_work:
+                    work = aliases.get(booked_work, booked_work)
+                    identity = booked
+            elif not (identity.get("title") and identity.get("confidence") in {"high", "medium"}):
                 continue
-            booked = owned.get("identity") or {}
-            booked_work = serialized_work_id(booked)
-            if booked_work:
-                work = aliases.get(booked_work, booked_work)
-                identity = booked
         if not work:
             continue
         episode = identity.get("episode") if identity.get("confidence") in {"high", "medium"} and not (
@@ -169,7 +171,7 @@ def library_history(db, policy, records, known_works):
                     "name": row.get("name"), "channel": row.get("channel"), "start": row.get("startAt"),
                     "episode": episode, "season": identity.get("season"), "subtitle": identity.get("subtitle"),
                     "status": row.get("recording_state") or row.get("status"), "encoding": row.get("encoding_state"),
-                    "editable": work in known_works or owned is not None})
+                    "editable": work in known_works or owned is not None or identity.get("confidence") in {"high", "medium"}})
     return out
 
 
@@ -230,15 +232,21 @@ class Engine:
                 "SELECT assessment FROM channel_assessments WHERE run_id=? ORDER BY channel_id", (run,))]
             policies = channel_policies(db)
             catalog = load_catalog(db)
+            raw_catalog = load_catalog(db, raw=True)
+            broadcasts = project_rows(broadcasts, policy, catalog)
             library_episodes = [{"work": policy["aliases"].get(work, work), "season": season,
                                  "number": episode, "subtitle": subtitle}
                                 for work, season, episode, subtitle in db.execute(
                                     "SELECT work_id,season,episode,subtitle FROM catalog_episodes")]
             season = season_rows(db, utc_ms() // 1000, catalog, policy)
-            records = entries(db)
+            records = project_rows(entries(db), policy, catalog)
             known_works = catalog["works"].keys() | policy["works"].keys() | {
                 row["work_id"] for row in broadcasts if row["classification"] == "anime"}
             history = library_history(db, policy, records, known_works)
+            for row in history:
+                row["title"] = policy["works"].get(row["work"], {}).get("title") or catalog["works"].get(row["work"], {}).get("title") or row["title"]
+            candidates = duplicate_candidates(catalog, broadcasts, history, library_episodes)
+            projected = effective_policy(policy)
             overviews = {}
             for work, overview in program_summaries(db, datetime.now(JST).isoformat()).items():
                 canonical = policy["aliases"].get(work, work)
@@ -289,7 +297,9 @@ class Engine:
                 "channels": [row | {"policy": policies.get(row["id"], {})} for row in channels],
                 "broadcasts": [row for row in broadcasts if row["classification"] in {"anime", "unknown"}
                                and row["decision"] != "started_or_past"],
-                "works": policy["works"], "aliases": policy["aliases"], "episodes": policy["episodes"], "catalog": catalog,
+                "works": projected["works"], "aliases": policy["aliases"], "episodes": projected["episodes"], "catalog": catalog,
+                "duplicate_candidates": candidates, "merge_history": policy.get("merge_history", []),
+                "original_titles": {work: entry["title"] for work, entry in raw_catalog["works"].items()},
                 "library_history": history, "library_episodes": library_episodes, "program_overviews": overviews,
                 "bookings": [{field: row.get(field) for field in
                               ("program_id", "work_id", "identity", "reserve_id", "name", "state", "integrity_verified", "ts_integrity_verified", "ts_bytes", "mp4_bytes", "qnap_worker")} | {"recording_state": axes(row)[0], "encoding_state": axes(row)[1]}
@@ -534,22 +544,43 @@ class Engine:
             require(ep and cmd.included is not None, "話数と録画対象を指定してください")
             policy["episodes"][episode_key(cmd.work, cmd.season or "", ep)] = cmd.included
         elif action == "merge":
+            if cmd.target and cmd.target not in known:
+                require_catalog_works(db, policy, [cmd.target])
+                known.add(cmd.target)
             require(cmd.target in known and cmd.work != cmd.target and cmd.target not in policy["aliases"],
                     "統合先の作品を選択してください")
+            require(cmd.work not in policy["aliases"], "統合済みです。一覧を読み直してください")
+            require_catalog_works(db, policy, [cmd.work, cmd.target])
+            previous = dict(policy["aliases"])
             for alias, target in list(policy["aliases"].items()):
                 if target == cmd.work:
                     policy["aliases"][alias] = cmd.target
             policy["aliases"][cmd.work] = cmd.target
-            db.execute("UPDATE catalog_works AS target SET policy=COALESCE(target.policy, source.policy),"
-                       "scope=CASE WHEN target.policy IS NULL THEN source.scope ELSE target.scope END,"
-                       "series_id=COALESCE(target.series_id,source.series_id),generation=target.generation+1 "
-                       "FROM catalog_works AS source WHERE target.id=? AND source.id=?", (cmd.target, cmd.work))
-            if policy["works"].get(cmd.work, {}).get("included") is False:
-                policy["works"].setdefault(cmd.target, {})["included"] = False
-            for signature, included in list(policy["episodes"].items()):
-                work, season, episode = json.loads(signature)
-                if work == cmd.work:
-                    policy["episodes"].setdefault(episode_key(cmd.target, season, episode), included)
+            policy.setdefault("merge_history", []).append({
+                "source": cmd.work, "target": cmd.target, "at": datetime.now(JST).isoformat(),
+                "source_title": load_catalog(db, raw=True)["works"][cmd.work]["title"],
+                "target_title": load_catalog(db, raw=True)["works"][cmd.target]["title"],
+                "before": previous, "after": dict(policy["aliases"]), "active": True})
+            db.execute("UPDATE catalog_works SET generation=generation+1 WHERE id IN (?,?)", (cmd.work, cmd.target))
+        elif action == "unmerge":
+            history = policy.get("merge_history", [])
+            entry = next((row for row in reversed(history) if row["active"] and row["source"] == cmd.work), None)
+            require(entry, "取り消せる統合履歴がありません（旧版の統合は対象外）")
+            changed = {work for work in entry["after"] if entry["before"].get(work) != entry["after"][work]}
+            require(all(policy["aliases"].get(work) == entry["after"][work] for work in changed),
+                    "後から行った統合を先に取り消してください")
+            require(not any(row["active"] and row["at"] > entry["at"] and
+                            (row["source"] in {entry["source"], entry["target"]} or
+                             row["target"] in {entry["source"], entry["target"]}) for row in history),
+                    "関連する後の統合を先に取り消してください")
+            for work in changed:
+                if work in entry["before"]:
+                    policy["aliases"][work] = entry["before"][work]
+                else:
+                    policy["aliases"].pop(work, None)
+            entry["active"] = False
+            entry["undone_at"] = datetime.now(JST).isoformat()
+            db.execute("UPDATE catalog_works SET generation=generation+1 WHERE id IN (?,?)", (entry["source"], entry["target"]))
         elif action in {"correct", "split"}:
             require(cmd.ids and set(cmd.ids) <= rows.keys(), "最新の番組を選択してください")
             correction = cmd.model_dump(include={"title", "season", "episode", "subtitle"}, exclude_none=True)

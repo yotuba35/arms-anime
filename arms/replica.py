@@ -49,6 +49,7 @@ def publish(source, root):
                 "SELECT max(id), max(created) FROM dry_runs",
                 "SELECT max(id), count(*) FROM arm_events",
                 "SELECT max(trial) FROM arm_control",
+                "SELECT max(revision) FROM admin_config",
                 "SELECT count(*), group_concat(settings) FROM channel_policy",
             )]
             if previous and json.loads((previous / "replica.json").read_text())["signature"] == signature:
