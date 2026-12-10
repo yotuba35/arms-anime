@@ -96,3 +96,11 @@
 .work-content-block h4{margin:0;font-size:.875rem}
 .work-credits{border-top:1px solid var(--line)}
 @media(max-width:640px){.work-preview-toggle{min-height:44px}}
+
+/* UX Phase B: tap targets of at least 44px on touch screens and phone widths. */
+@media(max-width:760px),(pointer:coarse){
+  .work-library button:not(.work-link,.work-title),.work-filters select{min-height:44px}
+  .work-title,.work-link{min-height:44px;display:inline-flex;align-items:center}
+  .work-library .work-detail details>summary{min-height:44px;display:flex;align-items:center}
+  .work-data .work-link{min-height:44px}
+}

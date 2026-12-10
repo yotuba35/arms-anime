@@ -36,3 +36,13 @@
 .manage-home{display:grid;align-items:start;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
 .manage-home .manage-panel{margin:0}
 @media(max-width:760px){.manage-home{grid-template-columns:minmax(0,1fr)}}
+
+/* UX Phase B: tap targets of at least 44px on touch screens and phone widths. */
+.focus-target{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+@media(max-width:760px),(pointer:coarse){
+  .manage-header button,.manage-tabs button,.manage-form button,.manage-actions button,.manage-shell details>summary{min-height:44px}
+  .manage-row{min-height:44px}
+  .manage-header .brand-mark{height:44px;background-size:auto 28px;background-position:left center}
+  .manage-form input:not([type=checkbox]),.manage-form select,.manage-panel select,.manage-panel input:not([type=checkbox]){min-height:44px}
+  .manage-row input[type=checkbox]{width:22px;height:22px}
+}
