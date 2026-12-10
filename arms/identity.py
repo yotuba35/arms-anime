@@ -11,7 +11,7 @@ from functools import lru_cache
 from .config import setting
 from .sources import JST
 
-MARK = re.compile(r"\[(?:再|新|終|字|二|多|解|デ|無|初|吹|映|手|生|4K|HDR|CC|SS|S|5\.1)\]")
+MARK = re.compile(r"[\[【](?:再|新|終|字|二|多|解|デ|無|初|吹|映|手|生|4K|HDR|CC|SS|S|5\.1)[\]】]")
 NUM = r"(?:[0-9]{1,5}(?:\.\d+)?|[〇零一二三四五六七八九十百千]{1,8}|[IVXLCDM]{1,12})"
 END_BOUNDARY = r"(?=(?:END\b)|[^\w.]|$)"
 EPISODE = re.compile(
@@ -51,7 +51,7 @@ def station_ids(raw):
 
 
 def normalize(value):
-    return unicodedata.normalize("NFKC", value or "").strip()
+    return re.sub(r"[\u200b\ufeff]", "", unicodedata.normalize("NFKC", value or "")).strip()
 
 
 def key(value):

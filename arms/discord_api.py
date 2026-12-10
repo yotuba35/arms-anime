@@ -23,6 +23,7 @@ from .operation import utc_ms
 from .identity import serialized_work_id
 from .policy import episode_key, load
 from .preferences import load_catalog
+from .merge import project_rows
 from .recording_state import axes
 from .safety import limits, observe
 from .sources import JST, SourceError
@@ -139,7 +140,9 @@ def current_status(engine, policy, report, now):
 
 
 def booked(db):
-    return [row | dict(zip(("recording_state", "encoding_state"), axes(row))) for row in entries(db)]
+    _, policy = load(db)
+    rows = [row | dict(zip(("recording_state", "encoding_state"), axes(row))) for row in entries(db)]
+    return project_rows(rows, policy, load_catalog(db))
 
 
 def history(db, day, next_day, *, by_end=False):
@@ -153,7 +156,8 @@ def history(db, day, next_day, *, by_end=False):
 
 def ended_history(db, day, next_day, ledger, *, by_end=False):
     states = {row.get("recorded_id"): row for row in ledger if row.get("recorded_id")}
-    records = history(db, day, next_day, by_end=by_end)
+    _, policy = load(db)
+    records = project_rows(history(db, day, next_day, by_end=by_end), policy, load_catalog(db))
     seen = {row["id"] for row in records}
     items = []
     for row in records:
@@ -320,6 +324,8 @@ def refresh_conflicts(db, run, report, policy, settings, status, now):
     rows = {pid: json.loads(raw) for pid, raw in db.execute(
         f"SELECT program_id,assessment FROM broadcasts WHERE run_id=? AND program_id IN ({','.join('?' * len(wanted))})",
         (run, *wanted))} if run and wanted else {}
+    projected = project_rows(list(rows.values()), policy, load_catalog(db))
+    rows = {row["program_id"]: row for row in projected}
     live = {conflict_key(pair["displaced"], pair["keeper"]) for pair in pairs}
     answered = set(policy.get("conflicts") or {})
     for identifier, raw in db.execute("SELECT id,payload FROM notification_outbox "

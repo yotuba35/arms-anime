@@ -338,7 +338,11 @@ content.addEventListener('submit', async event => {
         for (const key of ['title','season','episode','subtitle','target']) if (get(key)) fields[key] = get(key);
         return await send(values.has('split') ? 'split' : 'correct', fields, '放送枠の識別情報を修正しますか？');
       }
-      case 'merge': return await send('merge',{work:get('work'),target:get('target')},'この作品を統合しますか？');
+      case 'merge': {
+        const reverse = get('work').startsWith('syoboi:') && !get('target').startsWith('syoboi:');
+        return await send('merge',{work:get('work'),target:get('target')}, reverse ? '警告：しょぼいカレンダーの作品から逆方向に統合します。統合先の明示方針を優先します。続けますか？' : (values.has('candidate') ? undefined : 'この作品を統合しますか？'));
+      }
+      case 'unmerge': return await send('unmerge',{work:get('work')},'統合を取り消しますか？統合後に統合先へ追加した情報や設定は統合先に残ります。');
       case 'preference': return await send('preference',{work:get('work'),preference:get('preference'),scope:get('scope')});
       case 'series': return await send('series',{work:get('work'),...(get('target') ? {target:get('target')} : {title:get('title')}),preference:get('preference')});
       case 'classify': return await send('classify',{work:get('work'),kind:get('kind'),title:get('title'),evidence:get('evidence')});

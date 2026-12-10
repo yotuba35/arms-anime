@@ -191,7 +191,7 @@ def season_rows(db, now, catalog, legacy, *, current=True):
         genre = "・".join(fact["value"] for fact in observed if fact["kind"] == "genre")
         age = next((fact["value"] for fact in observed if fact["kind"] == "age"), None)
         overview = notice_overview(db, row.get("epg_program_id"), row.get("epg_start"), work, legacy["aliases"])
-        rows.append(row | {"genre": genre, "age": age, "summary": providers.get("wikidata", {}).get("summary"), "id": pid, "work": work, "state": state, "policy": policy, "policy_source": source,
+        rows.append(row | {"title": legacy["works"].get(work, {}).get("title") or entry.get("title") or row["title"], "genre": genre, "age": age, "summary": providers.get("wikidata", {}).get("summary"), "id": pid, "work": work, "state": state, "policy": policy, "policy_source": source,
                            "generation": entry.get("generation", 0), "scope": entry.get("scope")} | overview)
     # An EPG-only entry that later gains an exact provider link shares one notification identity.
     published = set()
