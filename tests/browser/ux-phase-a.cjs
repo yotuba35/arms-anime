@@ -10,10 +10,36 @@ for (const value of ['undefined', 'null', 'NaN']) assert.equal(run(`text(${value
 const unknown = run(`channel({name:'未観測局',reception:'unknown'})`);
 assert(!/undefined|null|NaN/.test(unknown));
 assert(unknown.includes('未確認 / 未確認'));
-const free = run(`channel({name:'無料局',subscription:'free',observed_free:0,observed_paid:0})`);
-assert(free.includes('<dd>無料</dd>'));
+// Real inventory/admin payload shapes: subscription remains three-valued.
+const cases = [
+  [{type:'GR',subscription:'unknown',observed_free:0,observed_paid:0}, '無料'],
+  [{type:'GR',subscription:'unknown'}, '無料'],
+  [{type:'BS',subscription:'unknown',observed_free:3,observed_paid:0}, '無料'],
+  [{type:'CS',subscription:'unknown',observed_free:1}, '無料'],
+  [{type:'BS',subscription:'unknown',observed_free:3,observed_paid:2}, '未確認'],
+  [{type:'BS',subscription:'unknown',observed_free:0,observed_paid:0}, '未確認'],
+  [{type:'BS',subscription:'unknown'}, '未確認'],
+  [{type:'GR',subscription:'unsubscribed',observed_free:3,observed_paid:0}, '契約なし'],
+  [{type:'BS',subscription:'subscribed',observed_free:3,observed_paid:0}, '契約あり'],
+  [{type:'GR',subscription:'unknown',policy:{subscription:'unsubscribed'}}, '契約なし'],
+];
+const manageSource = fs.readFileSync('arms/web/manage.js', 'utf8');
+const manageContext = vm.createContext({});
+vm.runInContext(manageSource.match(/function subscriptionLabel\(row\) \{[\s\S]*?\n\}/)[0], manageContext);
+for (const [row, expected] of cases) {
+  const json = JSON.stringify(row);
+  assert(run(`channel(${json})`).includes(`<dt>契約</dt><dd>${expected}</dd>`), json);
+  assert.equal(vm.runInContext(`subscriptionLabel(${json})`, manageContext), expected, json);
+}
+const free = run(`channel({type:'GR',subscription:'unknown',observed_free:0,observed_paid:0})`);
 assert(free.includes('0 / 0'));
 assert(free.includes('<dt>録画対象</dt><dd>対象</dd>'));
+const trialHtml = run(`trial({episodes:[{primary:{},attempt:{reserve_id:701,state:'reserved'},events:[],observation:{},alternatives:[],proof:[]}]})`);
+assert.equal((trialHtml.match(/<dt>予約ID<\/dt>/g) || []).length, 1);
+const systemHtml = run(`system({settings:{},channels:[],calendar:{},events:[]})`);
+assert(!systemHtml.includes('未確認 秒'));
+assert(!systemHtml.includes('未確認 試行'));
+assert(run(`system({interval:0,settings:{trial_limit:0},channels:[],calendar:{},events:[]})`).includes('0 秒'));
 const planned = run(`record({name:'作品 #2',state:'reserved',reserve_id:3,identity:{confidence:'low'}})`);
 assert(planned.includes('作品 第2話'));
 assert(planned.includes('低信頼'));

@@ -187,11 +187,17 @@ function review() {
       <div class="manage-actions">${button('識別情報を修正','to-library')}</div>`);
 }
 
+function subscriptionLabel(row) {
+  const subscription = row.policy?.subscription || row.subscription;
+  const free = subscription === 'free' || (subscription === 'unknown' &&
+    ((row.type || row.channel_type) === 'GR' || (row.observed_free > 0 && !row.observed_paid)));
+  return free ? '無料' : subscription === 'subscribed' ? '契約あり' : subscription === 'unsubscribed' ? '契約なし' : '未確認';
+}
 function channels() {
   const options = state.channels.map(row => {
     const p = row.policy || {};
     return `<label class="manage-row" data-search="${escape(row.name)}"><input name="selected" value="${row.id}" type="checkbox"><span><strong>${escape(row.name)}</strong>
-      <small>${escape(row.type)} · ${p.excluded ? '無効' : '有効'} · 受信 ${escape(status(p.reception || row.reception))} · 契約 ${escape(status(row.subscription === 'free' ? 'free' : p.subscription || row.subscription))} · 実視聴 ${escape(status(p.viewing || 'unknown'))}</small></span></label>`;
+      <small>${escape(row.type)} · ${p.excluded ? '無効' : '有効'} · 受信 ${escape(status(p.reception || row.reception))} · 契約 ${escape(subscriptionLabel(row))} · 実視聴 ${escape(status(p.viewing || 'unknown'))}</small></span></label>`;
   }).join('');
   const unchanged = ['','変更しない'];
   return panel('チャンネルを選択して設定', `<form class="manage-form" data-form="channels">

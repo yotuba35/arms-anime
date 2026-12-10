@@ -221,9 +221,15 @@ function review(data) {
   return heading(...pages.review)+tabs([`重複排除 ${count(data.duplicates.length)}`,`話数・識別 ${count(data.unidentified.length)}`,
     `失敗・再放送待ち ${count(data.failed.length)}`,`受信未確認 ${count(data.channels.length)}`],'確認・重複排除');
 }
+function subscriptionLabel(row) {
+  const subscription = row.policy?.subscription || row.subscription;
+  const free = subscription === 'free' || (subscription === 'unknown' &&
+    ((row.type || row.channel_type) === 'GR' || (row.observed_free > 0 && !row.observed_paid)));
+  return free ? '無料' : subscription === 'subscribed' ? '契約あり' : subscription === 'unsubscribed' ? '契約なし' : '未確認';
+}
 function channel(row) {
   return `<details class="record"><summary>${text(row.name)} <span class="sub">${text(row.type)}</span> ${statePill(row.reception)}</summary>
-    ${kv([['チャンネルID',row.id],['契約',row.subscription==='free'?'無料':row.subscription==='subscribed'?'契約あり':row.subscription==='unsubscribed'?'契約なし':'未確認'],
+    ${kv([['チャンネルID',row.id],['契約',subscriptionLabel(row)],
     ['録画対象',row.excluded?'対象外':'対象'],['無料 / 有料の観測',`${text(row.observed_free)} / ${text(row.observed_paid)}`]])}${reasonList(row)}</details>`;
 }
 function setupReview(data) {
@@ -251,7 +257,7 @@ function trial(data) {
     }).join('');
     return `<section class="card"><div class="row"><div><h2 class="title-text">${text(episodeName(row.name))}</h2><p class="sub">${safe(timing(row))} · ${text(row.channel)}</p></div><div class="tags">
       ${pill(state==='completed'?'試験成功':['failed','waiting_rerun','rejected'].includes(state)?'試験失敗':'未検証',state==='completed'?'ok':'')}${statePill(state)}</div></div>
-      ${stepsHtml}${kv(infoFor(row))}
+      ${stepsHtml}
       <p class="sub">${safe(evidence)}</p>${alts}
       <details><summary>録画品質・履歴</summary>${kv(infoFor(row))}${reasonList(row)}
       <ul class="trace">${group.events.map(e=>`<li>${formatDate(e.time_ms)} · ${safe(status(e.state))} · ${safe(reasons[e.reason]||e.reason)}</li>`).join('')}</ul></details>${link(row.link)}
@@ -265,8 +271,8 @@ function system(data) {
   const cfg=data.settings;
   return heading(...pages.system,statePill(data.service))+
     `<div class="dashboard-grid grid"><div class="stack">${card('運用設定',kv([['運用モード',status(data.mode)],['UI',cfg.ui],['監視側 ARMs',cfg.worker],
-      ['自動録画',cfg.auto?'有効':'無効'],['同期間隔',text(data.interval)+' 秒'],['容量下限',bytes(cfg.min_free)],['変換プロファイル',cfg.encode],['元TS',cfg.retain_ts?'保持':'未設定'],
-      ['試験の累積上限',text(cfg.trial_limit)+' 試行'],['予約停止マーカー',data.stopped?'あり':'なし']])+
+      ['自動録画',cfg.auto?'有効':'無効'],['同期間隔',Number.isFinite(data.interval)?data.interval+' 秒':'未確認'],['容量下限',bytes(cfg.min_free)],['変換プロファイル',cfg.encode],['元TS',cfg.retain_ts?'保持':'未設定'],
+      ['試験の累積上限',Number.isFinite(cfg.trial_limit)?cfg.trial_limit+' 試行':'未確認'],['予約停止マーカー',data.stopped?'あり':'なし']])+
       '<p class="sub">試験運用は承認済みの通常無料枠を対象に、空き容量・チューナー・既存予約を照合します。受信不可・除外局・契約未確認の有料枠は対象外です。</p>')}
       ${card('チャンネル設定',`<div id="channel-list">${deferred(data.channels,channel)}</div>`)}
       </div><div class="stack">${card('API・共有の接続',checkConnections(data))}

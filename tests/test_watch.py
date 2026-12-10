@@ -44,3 +44,6 @@ def test_unbooked_report_writes_unconfirmed_fields(tmp_path):
     approval, _, _ = scenario()
     report = final_report(tmp_path, approval, [], [], END)
     assert "未予約" in report and "未確認" in report
+    assert "試験運用 結果" in report
+    assert "プレビュー実行ID 7" in report
+    assert "Dry Run" not in report
