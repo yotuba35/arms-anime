@@ -23,7 +23,7 @@ const when = value => {
   const date = new Date(value);
   return value && !Number.isNaN(date.getTime()) ? jst.format(date) : '未確認';
 };
-const notify = (text, error = false) => { message.textContent = text; message.dataset.error = error; };
+const notify = (text, error = false, busy = false) => { message.textContent = text; message.dataset.error = error; message.dataset.busy = busy; };
 const status = value => ({
   'dry-run':'プレビューのみ（予約は書き込みません）',trial:'試験運用（承認済みの枠を予約します）',auto:'自動録画（対象の枠を自動で予約します）',running:'処理中',done:'完了',error:'エラー',
   candidate:'録画候補',alternative:'代替放送枠',reserved:'予約済み',recorded:'録画完了（変換前）',
@@ -154,17 +154,25 @@ function monitor() {
     (job.status !== 'idle' ? panel('最新の処理', `<p>${escape(status(job.status))}</p>${job.error ? `<p>${escape(job.error)}</p>` : ''}`) : '') + '</div>';
 }
 
+// A list row shows only name, channel, time and state; identification and evidence sit behind a disclosure.
 function rowLabel(row) {
-  return `<strong>${escape(episodeName(row.name))}</strong><small>${escape(row.channel)} · ${escape(when(row.start_at))} · ${escape(status(row.decision))}</small>
-    <small>識別 ${escape(row.identity.title || '作品名未確定')} · ${row.identity.episode ? `第${escape(row.identity.episode)}話` : '話数未確定'}</small>`;
+  return `<strong class="row-name">${escape(episodeName(row.name))}</strong><small>${escape(row.channel)} · ${escape(when(row.start_at))} · ${escape(status(row.decision))}</small>`;
+}
+function rowDetail(row, extra = []) {
+  const lines = [`識別 ${row.identity.title || '作品名未確定'} · ${row.identity.episode ? `第${row.identity.episode}話` : '話数未確定'}`,
+    row.evidence?.length ? [...new Set(row.evidence)].map(reasonText).join(' · ') : '',
+    row.preference ? `録画方針 ${preferenceNames[row.preference.value] || row.preference.value} · ${reasonText(row.preference.reason)}` : '',
+    row.simulation?.state === 'selected' ? 'プレビューで選択' : '',
+    row.simulation?.reason ? `保留 ${holdReasons[row.simulation.reason] || row.simulation.reason}` : '',
+    row.primary_id ? `主枠 #${row.primary_id}` : '', ...extra].filter(Boolean);
+  return `<details class="row-detail"><summary>判定の根拠</summary>${lines.map(line => `<small>${escape(line)}</small>`).join('')}</details>`;
 }
 
 // A recording only counts as verified once its files were checked; until then it is "完了（未検証）".
 const bookingResult = row => row.recording_state === 'success' && !completionBasis(row).verified ? '録画完了（未検証）' : recording(row.recording_state);
 
 function recordings() {
-  const options = state.broadcasts.map(row => `<label class="manage-row" data-pid="${escape(row.program_id)}" data-search="${escape(episodeName(row.name))}"><input name="selected" value="${row.program_id}" type="checkbox" ${['candidate','alternative'].includes(row.decision) ? '' : 'disabled'}><span>${rowLabel(row)}
-    ${row.evidence?.length ? `<small>${escape([...new Set(row.evidence)].map(reasonText).join(' · '))}</small>` : ''}${row.preference ? `<small>録画方針 ${escape(preferenceNames[row.preference.value] || row.preference.value)} · ${escape(reasonText(row.preference.reason))}</small>` : ''}${row.simulation?.state === "selected" ? "<small>プレビューで選択</small>" : ""}${row.simulation?.reason ? `<small>保留 ${escape(holdReasons[row.simulation.reason] || row.simulation.reason)}</small>` : ''}${row.primary_id ? `<small>主枠 #${row.primary_id}</small>` : ''}</span></label>`).join('');
+  const options = state.broadcasts.map(row => `<div class="manage-row" data-pid="${escape(row.program_id)}" data-search="${escape(episodeName(row.name))}"><input id="select-${escape(row.program_id)}" name="selected" value="${row.program_id}" type="checkbox" aria-label="${escape(episodeName(row.name))}" ${['candidate','alternative'].includes(row.decision) ? '' : 'disabled'}><div class="row-body"><label for="select-${escape(row.program_id)}">${rowLabel(row)}</label>${rowDetail(row)}</div></div>`).join('');
   return panel('候補・代替放送枠・重複判定', `<form class="manage-form" data-form="approve">
       ${input('query','番組名で絞り込む','','search')}
       <div class="manage-list">${options || '同期後に候補が表示されます。'}</div>
@@ -185,8 +193,8 @@ function review() {
   return panel('新作の録画方針', pending.map(row => `<div class="manage-row"><div><strong>${escape(row.title)}</strong>
     <small>${row.source === 'epg' ? 'EPGで検知' : '外部情報のみ · 受信未確認'} · ${escape(row.start ? when(row.start) : '放送予定未確認')}</small>
     <div class="manage-actions"><button type="button" data-review-work="${escape(row.work)}">作品を開く</button></div></div></div>`).join('') || '確認待ちの新作はありません。') +
-    panel('識別・受信の確認', `<div class="manage-list">${items.map(row => `<div class="manage-row"><div>
-      ${rowLabel(row)}<small>${escape([...new Set(row.evidence || [])].map(reasonText).join(' · '))}</small></div></div>`).join('') || '確認待ちはありません。'}</div>
+    panel('識別・受信の確認', `<div class="manage-list">${items.map(row => `<div class="manage-row"><div class="row-body">
+      ${rowLabel(row)}${rowDetail(row)}</div></div>`).join('') || '確認待ちはありません。'}</div>
       <div class="manage-actions">${button('識別情報を修正','to-library')}</div>`);
 }
 
@@ -199,8 +207,8 @@ function subscriptionLabel(row) {
 function channels() {
   const options = state.channels.map(row => {
     const p = row.policy || {};
-    return `<label class="manage-row" data-search="${escape(row.name)}"><input name="selected" value="${row.id}" type="checkbox"><span><strong>${escape(row.name)}</strong>
-      <small>${escape(row.type)} · ${p.excluded ? '無効' : '有効'} · 受信 ${escape(status(p.reception || row.reception))} · 契約 ${escape(subscriptionLabel(row))} · 実視聴 ${escape(status(p.viewing || 'unknown'))}</small></span></label>`;
+    return `<div class="manage-row" data-search="${escape(row.name)}"><input id="channel-${escape(row.id)}" name="selected" value="${row.id}" type="checkbox"><div class="row-body"><label for="channel-${escape(row.id)}"><strong>${escape(row.name)}</strong>
+      <small>${escape(row.type)} · ${p.excluded ? '無効' : '有効'} · 受信 ${escape(status(p.reception || row.reception))} · 契約 ${escape(subscriptionLabel(row))} · 実視聴 ${escape(status(p.viewing || 'unknown'))}</small></label></div></div>`;
   }).join('');
   const unchanged = ['','変更しない'];
   return panel('チャンネルを選択して設定', `<form class="manage-form" data-form="channels">
@@ -276,11 +284,68 @@ async function mergeWork(work, target, candidate = false) {
   return await send('merge', {work, target}, question);
 }
 
+// The control that started the current operation shows progress and stays disabled until it finishes.
+let activeControl = null, inFlight = false;
+const busyText = {merge:'統合しています…', unmerge:'統合を取り消しています…', approve:'予約を依頼しています…', cancel:'取り消しています…',
+  settings:'保存しています…', channels:'保存しています…', mode:'変更しています…', start:'開始しています…', stop:'停止しています…'};
+const doneText = {merge:'統合しました。', unmerge:'統合を取り消しました。', settings:'設定を保存しました。', channels:'チャンネル設定を保存しました。',
+  mode:'運用モードを変更しました。', start:'設定を変更しました。', stop:'新規予約を停止しました。', retry:'再収集を指定しました。',
+  'mark-deleted':'意図的削除として記録しました。', work:'作品の設定を保存しました。', episode:'話数の設定を保存しました。',
+  preference:'録画方針を保存しました。', series:'シリーズを保存しました。', classify:'分類を保存しました。', attribute:'属性を保存しました。',
+  correct:'識別情報を修正しました。', split:'作品を分離しました。'};
+
+function showBusy(operation) {
+  const text = busyText[operation] || '処理しています…';
+  notify(text, false, true);
+  const control = activeControl;
+  if (!control) return () => {};
+  const original = control.innerHTML;
+  control.disabled = true;
+  control.setAttribute('aria-busy', 'true');
+  control.classList.add('is-busy');
+  control.innerHTML = `<span class="spinner" aria-hidden="true"></span>${escape(text)}`;
+  content.setAttribute('aria-busy', 'true');
+  return () => {
+    control.disabled = false;
+    control.removeAttribute('aria-busy');
+    control.classList.remove('is-busy');
+    control.innerHTML = original;
+    content.removeAttribute('aria-busy');
+  };
+}
+
+// A merge is already stored when the API answers; show it at once and let a background reload confirm it.
+function applyMerged(work, target, revision) {
+  const pair = state.duplicate_candidates?.find(row => row.source.id === work && row.target.id === target);
+  state.revision = revision ?? state.revision;
+  state.duplicate_candidates = (state.duplicate_candidates || []).filter(row => row.source.id !== work && row.target.id !== work);
+  state.merge_history = [...(state.merge_history || []), {source:work, target, source_title:pair?.source.title || work,
+    target_title:pair?.target.title || target, at:new Date().toISOString(), active:true}];
+  return state.duplicate_candidates.length;
+}
+
 async function send(operation, fields = {}, question = '') {
   if (question && !window.confirm(question)) return;
-  await api('command', {operation, revision:state.revision, ...(state.run ? {run:state.run} : {}), ...fields});
-  notify('操作を受け付けました。');
-  await load();
+  if (inFlight) { notify('前の操作を処理しています。完了までお待ちください。', false, true); return; }
+  inFlight = true;
+  const restore = showBusy(operation);
+  try {
+    const result = await api('command', {operation, revision:state.revision, ...(state.run ? {run:state.run} : {}), ...fields});
+    if (operation === 'merge') {
+      const left = applyMerged(fields.work, fields.target, result?.revision);
+      restore();
+      notify(`${doneText.merge}（重複候補は残り${left}組）`);
+      render();
+      load().catch(error => notify(`統合は保存済みです。最新の状態を読み込めませんでした: ${error.message}`, true));
+      return;
+    }
+    if (result?.status === 'running') notify('受け付けました。処理中です…', false, true);
+    await load();
+    if (result?.status !== 'running') notify(doneText[operation] || '反映しました。');
+  } finally {
+    restore();
+    inFlight = false;
+  }
 }
 
 tabs.addEventListener('click', event => {
@@ -312,6 +377,7 @@ content.addEventListener('click', async event => {
   if (reviewWork) { tab = 'library'; render(); workLibrary.open(reviewWork); return; }
   const action = event.target.dataset.action;
   if (!action) return;
+  activeControl = event.target.closest('button');
   try {
     if (action === 'to-library') { tab = 'library'; render(); return; }
     if (action === 'refresh') return await load();
@@ -323,6 +389,7 @@ content.addEventListener('click', async event => {
     if (action.startsWith('retry-')) return await send('retry',{ids:[Number(action.slice(6))]},'この録画の再収集を指定しますか？');
     await send(action);
   } catch (error) { notify(error.message,true); }
+  finally { activeControl = null; }
 });
 content.addEventListener('submit', async event => {
   event.preventDefault();
@@ -330,6 +397,7 @@ content.addEventListener('submit', async event => {
   const values = new FormData(form);
   const get = name => values.get(name)?.toString().trim();
   const chosen = () => values.getAll('selected').map(Number);
+  activeControl = event.submitter || form.querySelector('button[type=submit]');
   try {
     switch (form.dataset.form) {
       case 'login': {
@@ -377,6 +445,7 @@ content.addEventListener('submit', async event => {
       }
     }
   } catch (error) { notify(error.message,true); }
+  finally { activeControl = null; }
 });
 api('session').then(session => {
   if (!session.authenticated) return loginForm();

@@ -29,7 +29,8 @@ console.log('Duplicate merge renderer regression checks passed');
 const manage = fs.readFileSync('arms/web/manage.js','utf8');
 const submissions = [], prompts = [];
 const actions = vm.createContext({state:{revision:1,duplicate_candidates:[]},
-  api:async(path,payload)=>{submissions.push(payload);}, load:async()=>{}, notify:()=>{},
+  api:async(path,payload)=>{submissions.push(payload);}, load:async()=>{}, notify:()=>{}, render:()=>{},
+  content:{setAttribute(){},removeAttribute(){}}, escape:value=>String(value ?? ''),
   window:{confirm:question=>{prompts.push(question);return false;}}});
 vm.runInContext(manage.slice(manage.indexOf('async function mergeWork('),manage.indexOf("tabs.addEventListener('click'")),actions);
 (async()=>{

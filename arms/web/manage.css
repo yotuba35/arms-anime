@@ -46,3 +46,21 @@
   .manage-form input:not([type=checkbox]),.manage-form select,.manage-panel select,.manage-panel input:not([type=checkbox]){min-height:44px}
   .manage-row input[type=checkbox]{width:22px;height:22px}
 }
+
+/* UX Phase E: list rows keep their natural height, details stay folded, and a running operation is visible. */
+.manage-list{grid-auto-rows:max-content}
+.manage-shell .manage-row{display:flex;min-width:0}
+.row-body{flex:1;min-width:0}
+.row-body>label{display:block;cursor:pointer}
+.row-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.manage-row .row-detail{margin:0}
+.manage-row .row-detail>summary{padding:6px 0;min-height:32px;display:flex;align-items:center;color:var(--muted);font-size:.85rem}
+.manage-row .row-detail small{padding:2px 0 2px 8px;border-left:2px solid var(--line);margin-bottom:4px}
+#manage-message:not(:empty){position:sticky;top:env(safe-area-inset-top,0px);z-index:4;background:var(--bg);margin:0;border-bottom:1px solid var(--line)}
+#manage-message[data-busy=true]::before,.spinner{content:"";display:inline-block;box-sizing:border-box;width:1em;height:1em;margin-right:.5em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-.15em;animation:arms-spin .8s linear infinite}
+@keyframes arms-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.spinner,#manage-message[data-busy=true]::before{animation-duration:3s}}
+.manage-shell button.is-busy:disabled{opacity:1;cursor:progress}
+.manage-shell [aria-busy=true] button:not(.is-busy){pointer-events:none;opacity:.55}
+@media(max-width:760px),(pointer:coarse){.manage-row .row-detail>summary{min-height:44px}}
+.manage-list>.manage-row{content-visibility:auto;contain-intrinsic-size:auto 112px}

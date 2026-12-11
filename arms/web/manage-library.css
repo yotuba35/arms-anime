@@ -109,3 +109,7 @@
 .work-duplicates article{margin-block:12px;padding:12px}
 .work-duplicates form{display:inline-block;margin:4px 0}
 .work-duplicates summary{cursor:pointer;min-height:44px}
+
+/* UX Phase E: the library says what it is for. */
+.work-role{margin:0 0 12px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--tint);border-radius:0 8px 8px 0;font-size:.9rem;line-height:1.6;overflow-wrap:anywhere}
+.work-frame-note{margin:0 0 10px}
