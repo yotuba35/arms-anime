@@ -206,6 +206,24 @@ def validate_settings(values):
                     and not url.query and not url.fragment, "接続先URLが無効です")
 
 
+def upcoming_view(records, known, now, limit=60, days=14):
+    """Display-only list of coming and running reservations (ARMs ledger plus the EPGStation reservations seen at the last sync)."""
+    rows, seen = [], set()
+    for row in sorted(records, key=lambda item: item.get("start_ms", 0)):
+        if row["state"] != "reserved" or not row.get("start_ms") or row.get("end_ms", row["start_ms"]) < now:
+            continue
+        seen.add(row.get("reserve_id"))
+        rows.append({"name": row.get("name"), "channel": row.get("channel"), "start_ms": row["start_ms"], "end_ms": row.get("end_ms"),
+                     "episode": (row.get("identity") or {}).get("episode"), "reserve_id": row.get("reserve_id"), "source": "arms"})
+    rows.extend({"name": row.get("name"), "channel": row.get("channel"), "start_ms": row["start"], "end_ms": None,
+                 "episode": None, "reserve_id": row.get("reserve_id"), "source": "epgstation"}
+                for row in known if row.get("reserve_id") not in seen)
+    rows = sorted((row for row in rows if row["start_ms"] <= now + days * 86_400_000), key=lambda row: row["start_ms"])[:limit]
+    return [row | {"start_at": datetime.fromtimestamp(row["start_ms"] / 1000, JST).isoformat(),
+                   "end_at": datetime.fromtimestamp(row["end_ms"] / 1000, JST).isoformat() if row["end_ms"] else None}
+            for row in rows]
+
+
 class Engine:
     def __init__(self, root):
         self.root = root
@@ -271,6 +289,13 @@ class Engine:
                 next_recording = first | {"start_at": datetime.fromtimestamp(first["start"] / 1000, JST).isoformat()}
         now = utc_ms()
         settings = config_view(policy)
+        server = {"epg_version": reports.get("epg_version"), "tuners": reports.get("tuners"),
+                  "storage": {field: reports.get("storage", {}).get(field) for field in ("ok", "reason")},
+                  "existing_reservations": reports.get("existing_reservations"),
+                  "reservation_conflicts": reports.get("reported_reservation_conflicts")}
+        preview = {"run": run, "generated_at": reports.get("generated_at"), "mode": reports.get("mode"),
+                   "status": reports.get("simulation", {}).get("status"),
+                   "demand": reports.get("simulation", {}).get("demand")}
         stopped = (self.root / "STOP_BOOKING").exists()
         auto = settings["MODE"] == "auto" and setting("ENABLE_AUTO") == "1"
         context = OVERRIDES.set(policy["settings"])
@@ -292,7 +317,8 @@ class Engine:
             elif health["free"] < health["floor"]:
                 reason = "storage_low"
         return {"version": VERSION, "revision": revision, "run": run, "last_sync": reports.get("generated_at"),
-                "next_recording": next_recording,
+                "next_recording": next_recording, "upcoming": upcoming_view(records, known, now),
+                "server": server, "preview": preview,
                 "season": season, "storage_health": health,
                 "synced_revision": reports.get("policy_revision", 0), "settings": settings, "stopped": stopped,
                 "auto_safety": {"enabled": auto, "reason": reason, "limits": thresholds, "days": days,
