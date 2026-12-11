@@ -100,7 +100,8 @@ const auditNames = {
   cancel:'予約を取り消し', retry:'再収集を指定', 'mark-deleted':'意図的削除として記録', preference:'録画方針を変更',
   preferences:'録画方針を一括変更', series:'シリーズ設定を変更', classify:'分類を変更', channels:'チャンネル設定を変更',
   attribute:'嗜好設定を変更', episode:'話ごとの録画対象を変更', work:'作品設定を変更', correct:'識別情報を修正',
-  split:'作品を分離', merge:'作品を統合', unmerge:'作品の統合を取り消し', login:'ログイン', logout:'ログアウト', sync:'最新情報に更新', 'dry-run':'録画予定のプレビュー',
+  split:'作品を分離', merge:'作品を統合', unmerge:'作品の統合を取り消し', login:'ログイン', logout:'ログアウト', login_on:'ログインを有効化', login_off:'ログインを無効化',
+  user_add:'ユーザーを登録', user_delete:'ユーザーを削除', user_password:'ユーザーのパスワードを変更', sync:'最新情報に更新', 'dry-run':'録画予定のプレビュー',
 };
 const auditText = action => auditNames[action] || `その他の操作（${action ?? '不明'}）`;
 
