@@ -64,3 +64,7 @@
 .manage-shell [aria-busy=true] button:not(.is-busy){pointer-events:none;opacity:.55}
 @media(max-width:760px),(pointer:coarse){.manage-row .row-detail>summary{min-height:44px}}
 .manage-list>.manage-row{content-visibility:auto;contain-intrinsic-size:auto 112px}
+
+.manage-row.unselectable { border-inline-start:4px solid var(--muted, #888); background:var(--soft); }
+.manage-row.selectable { border-inline-start:4px solid var(--accent, #26775b); }
+.selection-reason { font-weight:600; }

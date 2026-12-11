@@ -15,7 +15,7 @@ context.state={catalog:{works:{'syoboi:1':{title:'星降る港'}},observations:{
  target:{id:'syoboi:1',title:'星降る港',episodes:12,collected:4,policy:'favorite',scope:'all'},
  recommended:true,reason:'同名'}],merge_history:[{source:'epg:a',target:'syoboi:1',source_title:'旧作品名',target_title:'星降る港',at:'2026-12-11',active:true}]};
 const html=run('workLibrary.duplicates()');
-for(const part of ['重複作品の候補 (1)','推奨：しょぼいカレンダー','観測 12話','収録 3話','統合を取り消す','逆方向に統合','この組を統合','data-form="merge"','data-form="unmerge"','&lt;script&gt;']) assert(html.includes(part),part);
+for(const part of ['重複作品の候補 (1)','推奨：しょぼいカレンダー','観測 12話','収録 3話','統合を取り消す','統合先と統合元を入れ替える','残る作品（統合先）','安定した作品ID','この組を統合','data-form="merge"','data-form="unmerge"','&lt;script&gt;']) assert(html.includes(part),part);
 assert(!html.includes('<script>'));
 assert.equal(run('workLibrary.works().size'),1);
 assert(run(`workLibrary.works().get('syoboi:1').aliases.includes('旧作品名')`));
