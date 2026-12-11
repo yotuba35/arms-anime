@@ -1,0 +1,29 @@
+/* Phase H: the Phase G palette and buddy across management and read-only screens. */
+#manage-content[data-screen=recordings],#content[data-screen=recordings]{--tone:var(--tone-coral)}
+#manage-content[data-screen=review],#content[data-screen=review]{--tone:var(--tone-sun)}
+#manage-content[data-screen=settings],#content[data-screen=system]{--tone:var(--tone-grape)}
+#manage-content[data-screen=library],#content[data-screen=library]{--tone:var(--tone-sky)}
+#manage-content:not([data-screen=monitor]) .manage-panel{border-top:4px solid var(--tone,var(--tone-sky));border-radius:16px}
+#manage-content:not([data-screen=monitor]) .fun-card{--tone:inherit}
+.fun-page-title{padding:18px;border-radius:20px;background:linear-gradient(120deg,var(--tint),var(--panel));border:1px solid var(--line);gap:14px}
+.fun-page-title>div:first-of-type{flex:1;min-width:0}
+.fun-buddy{display:block;flex:none;width:64px;height:64px;background:url('/ui/assets/buddy.svg') center/contain no-repeat}
+.fun-work-intro{padding:16px;border:1px solid var(--line);border-radius:18px;background:var(--tint)}
+#manage-title{display:flex;align-items:center;gap:12px}
+#manage-title:before{content:'';width:48px;height:48px;background:url('/ui/assets/buddy.svg') center/contain no-repeat;flex:none}
+.section-head h2{display:flex;align-items:center;gap:8px}
+.card.work,.work-card,.record{border-radius:16px;border-top:3px solid var(--tone,var(--tone-sky))}
+.card.work:nth-child(3n+2),.work-card:nth-child(3n+2){--tone:var(--tone-mint)}
+.card.work:nth-child(3n),.work-card:nth-child(3n){--tone:var(--tone-grape)}
+.manage-tabs button[aria-current=true]{border-color:var(--tone-mint);background:var(--tint)}
+.sidebar nav a>span{font-size:18px}
+@media(max-width:760px){.fun-page-title{padding:12px;gap:10px}.fun-buddy{width:48px;height:48px}.fun-page-title .tags{flex-basis:100%}.manage-tabs button{white-space:nowrap}.fun-page-title h1{overflow-wrap:anywhere}}
+@media(prefers-reduced-motion:no-preference){.fun-buddy,#manage-title:before{animation:bob 3s ease-in-out infinite}.card.work,.work-card{animation:pop .35s ease-out both}}
+
+#content>.dashboard-grid>.card:nth-child(3n+2),#content>.card:nth-of-type(3n+2){--tone:var(--tone-mint)}
+#content>.dashboard-grid>.card:nth-child(3n),#content>.card:nth-of-type(3n){--tone:var(--tone-grape)}
+.work-detail{border-top:4px solid var(--tone-sky);border-radius:18px}
+
+#content[data-screen=dashboard]{--tone:var(--tone-mint)}
+#content[data-screen=trial]{--tone:var(--tone-grape)}
+#content .fun-card{--tone:inherit}

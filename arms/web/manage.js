@@ -35,7 +35,7 @@ const status = value => ({
 })[value] || value;
 const recording = value => ({uncollected:'未収録',reserved:'予約済み',recording:'録画中',success:'録画完了',failed:'録画失敗',corrupt:'ファイル破損',deleted:'意図的削除',review:'確認待ち'})[value] || value;
 const encoding = value => ({not_started:'未実施',queued:'待機中',running:'変換中',success:'変換成功',failed:'変換失敗',cancelled:'変換取消',not_applicable:'対象外'})[value] || value;
-const panel = (title, body, cls = '', icon = '') => `<section class="card manage-panel ${icon ? 'fun-card ' : ''}${cls}"><h2>${icon ? `<span class="fun-icon" aria-hidden="true">${icon}</span>` : ''}${escape(title)}</h2>${body}</section>`;
+const panel = (title, body, cls = 'tone-sky', icon = ({recordings:'🎬',review:'🔎',settings:'⚙️',library:'📚'})[tab] || '✨') => `<section class="card manage-panel ${icon ? 'fun-card ' : ''}${cls}"><h2>${icon ? `<span class="fun-icon" aria-hidden="true">${icon}</span>` : ''}${escape(title)}</h2>${body}</section>`;
 const button = (title, action, disabled = false) => `<button type="button" data-action="${action}" ${disabled ? 'disabled' : ''}>${escape(title)}</button>`;
 const select = (name, label, options, current = '') => `<label>${label}<select name="${name}">${options.map(([v,t]) =>
   `<option value="${escape(v)}" ${v === current ? 'selected' : ''}>${escape(t)}</option>`).join('')}</select></label>`;
@@ -99,6 +99,7 @@ async function checkJob() {
 function render() {
   for (const control of tabs.querySelectorAll('button')) control.setAttribute('aria-current', control.dataset.tab === tab);
   title.textContent = tabNames[tab];
+  content.dataset.screen = tab;
   if (tab === 'library') return workLibrary.mount();
   content.innerHTML = ({monitor, recordings, review, settings})[tab]();
   // Arriving from a "set up this channel" link keeps the channel list filtered, even if a background reload redraws the tab.
@@ -371,7 +372,7 @@ async function send(operation, fields = {}, question = '') {
 }
 
 tabs.addEventListener('click', event => {
-  const next = event.target.dataset.tab;
+  const next = event.target.closest('button[data-tab]')?.dataset.tab;
   if (next && next !== tab) {
     tab = next;
     channelFocus = null;
