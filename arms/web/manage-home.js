@@ -193,23 +193,29 @@ const homeDashboard = (() => {
       ${dry ? '<p class="sub">この結果は計算だけで、EPGStationへの予約は書き込まれていません。</p>' : '<p class="sub">「録画予定のプレビュー」を押すと、予約を書き込まずに計算し直せます。</p>'}`);
   }
 
-  const recordingTones = {reserved:'info', recording:'rec', success:'ok', failed:'bad', corrupt:'bad', review:'warn', uncollected:'mute', deleted:'mute'};
-  const recordingNames = {reserved:'予約済み', recording:'録画中', success:'完了', bad:'失敗・破損', review:'確認待ち', mute:'その他'};
-  const resultIcons = {success:'✅', failed:'❌', corrupt:'❌', review:'⚠️', recording:'🔴', reserved:'🕒', uncollected:'💤', deleted:'🗑️'};
-  const resultNames = {success:'録画完了', failed:'録画失敗', corrupt:'ファイル破損', review:'確認待ち', recording:'録画中', reserved:'予約済み', uncollected:'未収録', deleted:'意図的削除'};
+  // A recording only counts as verified once its files were checked (same rule as the recordings tab: completionBasis()).
+  const recordingKind = row => row.recording_state === 'success' && !completionBasis(row).verified ? 'unverified' : row.recording_state;
+  const recordingTones = {reserved:'info', recording:'rec', success:'ok', unverified:'unv', failed:'bad', corrupt:'bad', review:'warn', uncollected:'mute', deleted:'mute'};
+  const resultIcons = {success:'✅', unverified:'☑️', failed:'❌', corrupt:'❌', review:'⚠️', recording:'🔴', reserved:'🕒', uncollected:'💤', deleted:'🗑️'};
+  const resultNames = {success:'録画完了', unverified:'録画完了（未検証）', failed:'録画失敗', corrupt:'ファイル破損', review:'確認待ち', recording:'録画中', reserved:'予約済み', uncollected:'未収録', deleted:'意図的削除'};
+  // Newest result first. The ledger lists rows in the order they were reserved, which is not the order they finished.
+  const resultTime = row => [row.end_ms, row.start_ms].find(value => valid(value)) ?? -Infinity;
+  const recentResults = (rows, limit = 5) => rows.map((row, index) => ({row, index})).filter(({row}) => row.recording_state !== 'reserved')
+    .sort((a, b) => resultTime(b.row) - resultTime(a.row) || b.index - a.index).slice(0, limit).map(({row}) => row);
   function resultsPanel(state) {
     const rows = state.bookings || [];
     if (!rows.length) return card('tone-coral', '🎞️', '録画の結果', '<p>台帳に録画の記録がまだありません。</p>');
-    const tally = {info:0, rec:0, ok:0, bad:0, warn:0, mute:0};
-    for (const row of rows) tally[recordingTones[row.recording_state] || 'mute'] += 1;
-    const items = [{n:tally.info, tone:'info', label:'予約済み'}, {n:tally.rec, tone:'rec', label:'録画中'}, {n:tally.ok, tone:'ok', label:'完了'},
-      {n:tally.bad, tone:'bad', label:'失敗・破損'}, {n:tally.warn, tone:'warn', label:'確認待ち'}, {n:tally.mute, tone:'mute', label:'その他'}];
-    const recent = rows.filter(row => row.recording_state !== 'reserved').slice(-5).reverse();
+    const tally = {info:0, rec:0, ok:0, unv:0, bad:0, warn:0, mute:0};
+    for (const row of rows) tally[recordingTones[recordingKind(row)] || 'mute'] += 1;
+    const items = [{n:tally.info, tone:'info', label:'予約済み'}, {n:tally.rec, tone:'rec', label:'録画中'}, {n:tally.ok, tone:'ok', label:'完了（検証済み）'},
+      {n:tally.unv, tone:'unv', label:'完了（未検証）'}, {n:tally.bad, tone:'bad', label:'失敗・破損'}, {n:tally.warn, tone:'warn', label:'確認待ち'}, {n:tally.mute, tone:'mute', label:'その他'}];
+    const recent = recentResults(rows);
     return card('tone-coral', '🎞️', '録画の結果', `
       <p class="sub">ARMsが記録した録画 ${rows.length}件の内訳</p>
       ${segmentBar(items, `録画の内訳：${summaryOf(items.filter(i => i.n))}`)}${legend(items.filter(i => i.n))}
-      ${recent.length ? `<h3>最近の結果</h3><ul class="recent-list">${recent.map(row => `<li><span aria-hidden="true">${resultIcons[row.recording_state] || '•'}</span>
-        <div><strong class="row-name">${esc(episodeName(row.name) || '番組名未確認')}</strong><small>${esc(resultNames[row.recording_state] || row.recording_state)}</small></div></li>`).join('')}</ul>` : ''}`);
+      ${recent.length ? `<h3>最近の結果</h3><ul class="recent-list">${recent.map(row => { const kind = recordingKind(row); const at = resultTime(row);
+        return `<li><span aria-hidden="true">${resultIcons[kind] || '•'}</span>
+        <div><strong class="row-name">${esc(episodeName(row.name) || '番組名未確認')}</strong><small>${esc(resultNames[kind] || kind)}${valid(at) ? ` · ${stamp(at)}` : ''}</small></div></li>`; }).join('')}</ul>` : ''}`);
   }
 
   const encodingTones = {queued:'info', running:'rec', success:'ok', failed:'bad', cancelled:'bad'};
@@ -303,5 +309,5 @@ const homeDashboard = (() => {
   }
 
   return {hero, kpis, schedulePanel, previewPanel, previewModel, resultsPanel, encodingPanel, storagePanel, serverPanel, channelsPanel,
-    schedule, reviewCount, candidateCount, accessCount, card, dayKey, minutesText};
+    schedule, reviewCount, candidateCount, accessCount, card, dayKey, minutesText, recentResults};
 })();

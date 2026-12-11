@@ -105,3 +105,17 @@ def test_dashboard_data_only_reads(engine):
     before = rows()
     engine.snapshot()
     assert rows() == before
+
+
+def test_bookings_carry_the_times_the_dashboard_sorts_results_by(engine):
+    """The ledger lists rows in reservation order; the UI orders the recent results by these times."""
+    with connect(engine.path) as db, db:
+        for token, name, start in (("a", "先に予約", NOW - 5 * HOUR), ("b", "後に予約", NOW - 9 * HOUR)):
+            entry = {"token": token, "state": "completed", "mode": "auto", "name": name, "channel": "テスト局", "program_id": 1,
+                     "start_ms": start, "end_ms": start + HOUR // 2, "identity": {"title": name}, "reserve_id": 7,
+                     "integrity_verified": True, "recording_state": "success", "encoding_state": "success"}
+            db.execute("INSERT INTO arm_attempts(token, mode, payload) VALUES (?,?,?)", (token, "auto", encode(entry)))
+    bookings = engine.snapshot()["bookings"]
+    assert [row["name"] for row in bookings] == ["先に予約", "後に予約"]
+    assert [(row["start_ms"], row["end_ms"]) for row in bookings] == [(NOW - 5 * HOUR, NOW - 5 * HOUR + HOUR // 2), (NOW - 9 * HOUR, NOW - 9 * HOUR + HOUR // 2)]
+    assert all(row["recording_state"] == "success" and row["integrity_verified"] is True for row in bookings)

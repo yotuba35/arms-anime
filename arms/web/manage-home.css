@@ -1,11 +1,11 @@
 /* Home dashboard (Phase G): playful colours, icons and a little motion; text stays plain and readable.
    Charts are inline SVG coloured by classes only (the CSP forbids inline style attributes). */
 :root{--tone-mint:#1b9e82;--tone-sky:#3a86d8;--tone-sun:#e8a111;--tone-coral:#ec5f4b;--tone-grape:#8a5fd0;
-  --c-ok:#22a780;--c-info:#3a86d8;--c-rec:#e5387a;--c-bad:#b3382f;--c-warn:#e8a111;--c-mute:#9aaba6}
+  --c-ok:#22a780;--c-unv:#a9c23f;--c-info:#3a86d8;--c-rec:#e5387a;--c-bad:#b3382f;--c-warn:#e8a111;--c-mute:#9aaba6}
 :root[data-theme=dark]{--tone-mint:#5de0ba;--tone-sky:#86bdf5;--tone-sun:#ffd166;--tone-coral:#ff8f7e;--tone-grape:#b9a0f5;
-  --c-ok:#4fd6a8;--c-info:#7db4f0;--c-rec:#ff6fa6;--c-bad:#ff8a80;--c-warn:#ffd166;--c-mute:#6f827c}
+  --c-ok:#4fd6a8;--c-unv:#d3e87a;--c-info:#7db4f0;--c-rec:#ff6fa6;--c-bad:#ff8a80;--c-warn:#ffd166;--c-mute:#6f827c}
 .tone-mint{--tone:var(--tone-mint)}.tone-sky{--tone:var(--tone-sky)}.tone-sun{--tone:var(--tone-sun)}.tone-coral{--tone:var(--tone-coral)}.tone-grape{--tone:var(--tone-grape)}
-.seg-ok{--c:var(--c-ok)}.seg-info{--c:var(--c-info)}.seg-rec{--c:var(--c-rec)}.seg-bad{--c:var(--c-bad)}.seg-warn{--c:var(--c-warn)}.seg-mute{--c:var(--c-mute)}.seg-none{--c:var(--line)}
+.seg-ok{--c:var(--c-ok)}.seg-unv{--c:var(--c-unv)}.seg-info{--c:var(--c-info)}.seg-rec{--c:var(--c-rec)}.seg-bad{--c:var(--c-bad)}.seg-warn{--c:var(--c-warn)}.seg-mute{--c:var(--c-mute)}.seg-none{--c:var(--line)}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .manage-home .wide{grid-column:1/-1}
 

@@ -168,6 +168,54 @@ const every = html => assert(!/\sstyle=/.test(html), 'inline style attributes ar
   for (const html of [home.previewPanel(state, ctx), home.schedulePanel(state, ctx), home.resultsPanel(state), home.hero(state, ctx)]) assert(!html.includes('<img'), html.slice(0, 200));
 }
 
+// --- 9: unverified recordings are never called "完了"; recent results are ordered by result time
+{
+  const manage = read('manage.js');
+  const context = vm.createContext({});
+  const wording = manage.slice(manage.indexOf('const recording = value'), manage.indexOf('const encoding = value')) +
+    manage.slice(manage.indexOf('const bookingResult'), manage.indexOf('\n', manage.indexOf('const bookingResult')));
+  vm.runInContext(read('vocab.js') + '\n' + wording + '\nthis.bookingResult = bookingResult;', context);
+  const T = NOW.getTime(), H = 3600000;
+  const rec = (name, extra) => ({name, recording_state:'success', encoding_state:'success', start_ms:T - 30 * H, end_ms:T - 30 * H + 1800000, ...extra});
+  const rows = [rec('検証済み #1', {integrity_verified:true}), rec('TS検証済み #2', {ts_integrity_verified:true}),
+    rec('根拠つき #3', {evidence:['ts_and_encoded_mp4_size_duration_streams_verified']}), rec('未検証 #4', {}), rec('検査不合格 #5', {integrity_verified:false})];
+  const html = home.resultsPanel({...base(), bookings:rows});
+  assert(html.includes('完了（検証済み） <b>3</b>') && html.includes('完了（未検証） <b>2</b>'), 'verified and unverified are counted apart');
+  assert(!/>完了 <b>/.test(html), 'there is no plain "完了" count');
+  assert(html.includes('seg-unv') && html.includes('完了（未検証）2'));
+  const line = number => {
+    const found = html.match(new RegExp('<li><span aria-hidden="true">([^<]*)</span>\\s*<div><strong class="row-name">[^<]*第' + number + '話</strong><small>([^<]*)</small>'));
+    assert(found, `row ${number} is listed`);
+    return {icon:found[1], text:found[2]};
+  };
+  rows.forEach((row, index) => {
+    const shown = line(index + 1);
+    assert(shown.text.startsWith(context.bookingResult(row)), `${row.name}: "${shown.text}" must be worded like the recordings tab ("${context.bookingResult(row)}")`);
+    assert.equal(shown.icon, index < 3 ? '✅' : '☑️', row.name);
+  });
+  assert(line(4).text.startsWith('録画完了（未検証）') && line(1).text.startsWith('録画完了 '));
+  every(html);
+
+  // The ledger lists rows in reservation order; the newest result must come first and must not fall out of the list.
+  const ledger = [
+    {name:'最新の結果 #1', recording_state:'failed', start_ms:T - 1 * H, end_ms:T - 0.5 * H},
+    {name:'二番目 #2', recording_state:'success', integrity_verified:true, start_ms:T - 3 * H, end_ms:T - 2.5 * H},
+    {name:'予約済み #9', recording_state:'reserved', start_ms:T + 5 * H, end_ms:T + 5.5 * H},
+    ...[10, 9, 8, 7, 6, 5].map((days, n) => ({name:`古い結果 #${n + 3}`, recording_state:'success', integrity_verified:true, start_ms:T - days * 24 * H, end_ms:T - days * 24 * H + 1800000})),
+    {name:'時刻なし #20', recording_state:'failed'}];
+  const names = list => JSON.stringify(Array.from(list, row => row.name));
+  assert.equal(names(home.recentResults(ledger)), names([ledger[0], ledger[1], ledger[8], ledger[7], ledger[6]]));
+  const panel = home.resultsPanel({...base(), bookings:ledger});
+  assert(panel.indexOf('最新の結果') < panel.indexOf('二番目') && panel.indexOf('二番目') < panel.indexOf('古い結果'));
+  assert(!panel.includes('予約済み 第9話</strong>') && !panel.includes('時刻なし 第20話</strong>'), 'reserved rows and rows without a time stay out of the list');
+  assert(panel.includes('12/12(土) 11:30'), 'the result time is shown');
+  // reserved first but finished last, and the reverse
+  const swapped = [{name:'先に予約 #1', recording_state:'success', integrity_verified:true, start_ms:T - 8 * H, end_ms:T - 7.5 * H},
+    {name:'後に予約 #2', recording_state:'success', integrity_verified:true, start_ms:T - 5 * H, end_ms:T - 4.5 * H},
+    {name:'さらに後 #3', recording_state:'success', integrity_verified:true, start_ms:T - 9 * H, end_ms:T - 0.2 * H}];
+  assert.equal(names(home.recentResults(swapped)), names([swapped[2], swapped[1], swapped[0]]));
+}
+
 // --- 8: wiring and styles
 {
   const manage = read('manage.js'), css = read('manage-home.css'), page = read('manage.html');
