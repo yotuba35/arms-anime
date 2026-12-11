@@ -142,3 +142,46 @@ def test_leftover_block_names_are_listed_for_the_library(engine):
     snapshot = engine.snapshot()
     assert snapshot["frame_works"] == ["epg:10月スタートアニメ"]
     assert SOURCE in snapshot["catalog"]["works"] and "epg:10月スタートアニメ" in snapshot["catalog"]["works"]
+
+
+def broadcast(title, *, program_id, tid=""):
+    """An assessed first episode that the EPG itself marks as a premiere."""
+    item = assessment(title, tid=tid)
+    item["identity"] |= {"episode": "1", "episodes": ["1"], "season": ""}
+    now = datetime.now(JST)
+    return item | {"name": f"{title} #1", "decision": "candidate", "evidence": [], "explicit_premiere": True, "program_id": program_id,
+                   "start_at": (now.replace(microsecond=0)).isoformat(), "channel": "局A", "access": {"eligibility": "eligible"}}
+
+
+def test_scan_catalog_then_premieres_survives_block_names(engine):
+    """The scan runs observe_catalog and then observe_premieres on the same assessments (foreign keys are on)."""
+    from arms.notices import observe_premieres
+
+    rows = [broadcast("10月スタート  アニメ", program_id=1), broadcast("新番組紹介", program_id=2), broadcast("薬屋のひとりごと", program_id=3)]
+    now = datetime.now(JST)
+    with connect(engine.path) as db, db:
+        db.execute("DELETE FROM catalog_works")
+        observe_catalog(db, rows, {}, now.isoformat())
+        observe_premieres(db, rows, ([], [], {}), now)
+        observe_premieres(db, rows, ([], [], {}), now)  # the next scan repeats it
+        works = {row[0] for row in db.execute("SELECT id FROM catalog_works")}
+        premieres = {row[0] for row in db.execute("SELECT work FROM premieres")}
+    assert works == {"epg:" + key("薬屋のひとりごと")}
+    assert premieres == works
+
+
+def test_every_premiere_work_is_in_the_catalog_for_mixed_inputs(engine):
+    """Block names with and without a calendar id, mixed with real works, never leave a premiere without a catalog work."""
+    from arms.notices import observe_premieres
+
+    rows = [broadcast("テレビアニメ", program_id=1), broadcast("劇場アニメ", program_id=2, tid="7"), broadcast("星降る港の夜話", program_id=3)]
+    titles = {"7": {"Title": "劇場アニメ", "Cat": "1", "FirstYear": "2026", "FirstMonth": "12"}}
+    now = datetime.now(JST)
+    with connect(engine.path) as db, db:
+        db.execute("DELETE FROM catalog_works")
+        observe_catalog(db, rows, titles, now.isoformat())
+        observe_premieres(db, rows, ([], [], titles), now)
+        orphans = db.execute("SELECT id FROM premieres WHERE work NOT IN (SELECT id FROM catalog_works)").fetchall()
+        registered = {row[0] for row in db.execute("SELECT work FROM premieres")}
+    assert not orphans
+    assert "epg:" + key("テレビアニメ") not in registered and "epg:" + key("星降る港の夜話") in registered
