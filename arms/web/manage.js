@@ -15,7 +15,7 @@ theme.addEventListener('click', () => {
 });
 const tabNames = {monitor:'ホーム',library:'作品',recordings:'録画',review:'確認',settings:'設定'};
 const preferenceNames = policyNames;
-let authInfo = {sessions:[]}, csrf = '', state = null, tab = 'monitor', poll = null;
+let authInfo = {sessions:[]}, csrf = '', state = null, tab = 'monitor', poll = null, channelFocus = null;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
 const jst = new Intl.DateTimeFormat('ja-JP', {timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',
   weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -35,7 +35,7 @@ const status = value => ({
 })[value] || value;
 const recording = value => ({uncollected:'未収録',reserved:'予約済み',recording:'録画中',success:'録画完了',failed:'録画失敗',corrupt:'ファイル破損',deleted:'意図的削除',review:'確認待ち'})[value] || value;
 const encoding = value => ({not_started:'未実施',queued:'待機中',running:'変換中',success:'変換成功',failed:'変換失敗',cancelled:'変換取消',not_applicable:'対象外'})[value] || value;
-const panel = (title, body) => `<section class="card manage-panel"><h2>${escape(title)}</h2>${body}</section>`;
+const panel = (title, body, cls = '', icon = '') => `<section class="card manage-panel ${icon ? 'fun-card ' : ''}${cls}"><h2>${icon ? `<span class="fun-icon" aria-hidden="true">${icon}</span>` : ''}${escape(title)}</h2>${body}</section>`;
 const button = (title, action, disabled = false) => `<button type="button" data-action="${action}" ${disabled ? 'disabled' : ''}>${escape(title)}</button>`;
 const select = (name, label, options, current = '') => `<label>${label}<select name="${name}">${options.map(([v,t]) =>
   `<option value="${escape(v)}" ${v === current ? 'selected' : ''}>${escape(t)}</option>`).join('')}</select></label>`;
@@ -85,8 +85,12 @@ async function checkJob() {
     const job = state.job;
     const count = job.result?.booking?.submitted?.filter(row => row.state === 'reserved').length;
     if (job.status === 'error') notify(job.error, true);
-    else if (job.operation === 'approve') notify(count ? `録画予約を${count}件作成しました。` : '新規予約はありません。ホームで判定を確認できます。');
+    else if (job.operation === 'dry-run') {
+      const found = state.broadcasts.filter(row => row.simulation?.state === 'selected').length;
+      notify(state.preview?.status === 'tuners_unavailable' ? 'プレビューが完了しました。チューナー情報を取得できず、予約される予定は選べませんでした。' : `プレビューが完了しました。予約される予定は${found}件です（予約は書き込まれていません）。`);
+    } else if (job.operation === 'approve') notify(count ? `録画予約を${count}件作成しました。` : '新規予約はありません。ホームで判定を確認できます。');
     render();
+    if (job.operation === 'dry-run' && tab === 'monitor') document.querySelector('[data-preview-result]')?.scrollIntoView({block:'start', behavior:'smooth'});
   } catch (error) {
     notify(error.message, true);
   }
@@ -97,6 +101,9 @@ function render() {
   title.textContent = tabNames[tab];
   if (tab === 'library') return workLibrary.mount();
   content.innerHTML = ({monitor, recordings, review, settings})[tab]();
+  // Arriving from a "set up this channel" link keeps the channel list filtered, even if a background reload redraws the tab.
+  const query = tab === 'settings' && channelFocus ? content.querySelector('#channel-settings input[name=query]') : null;
+  if (query) { query.value = channelFocus; query.dispatchEvent(new Event('input', {bubbles:true})); }
 }
 
 const autoFields = {
@@ -115,6 +122,8 @@ const holdReasons = {
   worker_queue_limit:'待機・変換中の上限', outside_booking_horizon:'予約対象期間外',
   daily_recording_count:'日別の件数上限', daily_recording_duration:'日別の録画時間上限',
   daily_ts_capacity:'日別の推定TS上限',
+  identity_requires_review:'話数・作品の確認待ち', channel_unavailable:'受信・契約が未確認', too_close_to_start:'放送開始まで時間がない',
+  existing_episode:'同じ話が予約・収録済み', tuner_or_schedule_conflict:'チューナーの空きがない（他の予約と重なる）',
 };
 
 function autoSafety(safety) {
@@ -132,27 +141,26 @@ function autoSafety(safety) {
     <div class="manage-list">${Object.entries(days).map(([day,row]) => `<div class="manage-row">
       <strong>${escape(day)}（JST）</strong><small>${row.count} / ${limits.AUTO_DAILY_COUNT}件 ·
       ${amount(row.duration_ms,60000)} / ${limits.AUTO_DAILY_MINUTES}分 ·
-      ${amount(row.ts_bytes,1e9)} / ${limits.AUTO_DAILY_TS_GB} GB（上限と同じ単位: 10億バイト）</small></div>`).join('')}</div>`);
+      ${amount(row.ts_bytes,1e9)} / ${limits.AUTO_DAILY_TS_GB} GB（上限と同じ単位: 10億バイト）</small></div>`).join('')}</div>`, 'tone-coral wide', '🛡️');
 }
 
 function monitor() {
   const job = state.job;
   const enabled = state.settings.MODE === 'auto' && !state.stopped && state.can_auto && !state.settings.DISCORD_PAUSED;
   const next = state.next_recording;
-  return '<div class="manage-home">' + panel('自動録画',
+  const context = {now:new Date(), holdReasons, subscriptionLabel};
+  const view = homeDashboard;
+  return '<div class="manage-home fun-home">' + view.hero(state, context) + view.kpis(state, context) + panel('自動録画',
     `<p class="manage-state"><strong>${enabled ? 'オン' : 'オフ'}</strong>
      ${state.auto_safety.reason && (enabled || state.settings.DISCORD_PAUSED) ? escape(holdReasons[state.auto_safety.reason] || '新規予約を保留中') : ''}</p>
      <div class="manage-actions">${enabled ? button('自動録画を停止', 'stop') : button('自動録画を開始', 'start-auto', !state.can_auto || !state.can_book)}
-     ${button('録画予定のプレビュー', 'dry-run', job.status === 'running')}${button('最新情報に更新', 'sync', job.status === 'running')}</div>`) +
+     ${button('録画予定のプレビュー', 'dry-run', job.status === 'running')}${button('最新情報に更新', 'sync', job.status === 'running')}</div>`, 'tone-mint', '🤖') +
     panel('次の録画', `<p>${next ? escape([episodeName(next.name),next.channel,when(next.start_at)].filter(Boolean).join(' · ')) : '予定なし'}</p>
-       <p class="sub">最終同期 ${escape(state.last_sync ? when(state.last_sync) : '未同期')}</p>`) +
+       <p class="sub">最終同期 ${escape(state.last_sync ? when(state.last_sync) : '未同期')}</p>`, 'tone-sun', '⏭️') +
+    view.previewPanel(state, context) + view.schedulePanel(state, context) + view.resultsPanel(state) +
+    view.storagePanel(state) + view.encodingPanel(state) + view.serverPanel(state) + view.channelsPanel(state, context) +
     autoSafety(state.auto_safety) +
-    panel('ストレージ', state.storage_health?.capacity && state.storage_health?.free != null ?
-      `<p>空き ${escape(gib(state.storage_health.free, 1))} ／ 総容量 ${escape(gib(state.storage_health.capacity, 1))}</p>
-       <p>自動録画の停止下限 ${escape(gib(state.storage_health.floor, 1))}</p>
-       <p class="sub">予約・変換を見込んだ空き ${escape(gib(state.storage_health.projected_free, 1))} ·
-       安全停止まで ${state.storage_health.forecast_days == null ? '予測不能' : state.storage_health.forecast_days+'日'}</p>` : '<p>容量を確認できません。</p>') +
-    (job.status !== 'idle' ? panel('最新の処理', `<p>${escape(status(job.status))}</p>${job.error ? `<p>${escape(job.error)}</p>` : ''}`) : '') + '</div>';
+    (job.status !== 'idle' ? panel('最新の処理', `<p>${escape(status(job.status))}</p>${job.error ? `<p>${escape(job.error)}</p>` : ''}`, 'tone-sky', '🧾') : '') + '</div>';
 }
 
 // A list row shows only name, channel, time and state; identification and evidence sit behind a disclosure.
@@ -173,7 +181,7 @@ function rowDetail(row, extra = []) {
 const bookingResult = row => row.recording_state === 'success' && !completionBasis(row).verified ? '録画完了（未検証）' : recording(row.recording_state);
 
 function recordings() {
-  const options = state.broadcasts.map(row => `<div class="manage-row ${['candidate','alternative'].includes(row.decision) ? 'selectable' : 'unselectable'}" data-pid="${escape(row.program_id)}" data-search="${escape(episodeName(row.name))}"><input id="select-${escape(row.program_id)}" name="selected" value="${row.program_id}" type="checkbox" aria-label="${escape(episodeName(row.name))}" ${['candidate','alternative'].includes(row.decision) ? '' : 'disabled'}><div class="row-body"><label for="select-${escape(row.program_id)}">${rowLabel(row)}</label>${['candidate','alternative'].includes(row.decision) ? '' : `<small class="selection-reason">${escape(status(row.decision) || '状態未確認')}のため選択できません</small>`}${rowDetail(row)}</div></div>`).join('');
+  const options = state.broadcasts.map(row => `<div class="manage-row ${['candidate','alternative'].includes(row.decision) ? 'selectable' : 'unselectable'}" data-pid="${escape(row.program_id)}" data-search="${escape(episodeName(row.name))}"><input id="select-${escape(row.program_id)}" name="selected" value="${row.program_id}" type="checkbox" aria-label="${escape(episodeName(row.name))}" ${['candidate','alternative'].includes(row.decision) ? '' : 'disabled'}><div class="row-body"><label for="select-${escape(row.program_id)}">${rowLabel(row)}</label>${['candidate','alternative'].includes(row.decision) ? '' : `<small class="selection-reason">${escape(status(row.decision) || '状態未確認')}のため選択できません</small>${accessHint(row)}`}${rowDetail(row)}</div></div>`).join('');
   return panel('候補・代替放送枠・重複判定', `<form class="manage-form" data-form="approve">
       ${input('query','番組名で絞り込む','','search')}
       <div class="manage-list">${options || '同期後に候補が表示されます。'}</div>
@@ -187,6 +195,11 @@ function recordings() {
       ${row.recording_state === 'review' && row.reserve_id && !row.ts_bytes && !row.mp4_bytes ? button('意図的削除として記録', 'deleted-' + row.reserve_id) : ''}</div></div></div>`).join('') || '台帳に結果がありません。');
 }
 
+// Rows waiting for reception/contract confirmation point to the channel settings where that is set.
+function accessHint(row) {
+  return row.decision === 'access_review' ? `<small class="access-hint">受信・契約が未確認の局です。契約ありなどの設定は<button type="button" class="link-button" data-action="to-channels" data-channel="${escape(row.channel || '')}">設定タブのチャンネル設定</button>で行えます。</small>` : '';
+}
+
 function review() {
   const items = state.broadcasts.filter(row => row.identity.confidence === 'low' ||
     ['operator_review','access_review'].includes(row.decision));
@@ -195,7 +208,7 @@ function review() {
     <small>${row.source === 'epg' ? 'EPGで検知' : '外部情報のみ · 受信未確認'} · ${escape(row.start ? when(row.start) : '放送予定未確認')}</small>
     <div class="manage-actions"><button type="button" data-review-work="${escape(row.work)}">作品を開く</button></div></div></div>`).join('') || '確認待ちの新作はありません。') +
     panel('識別・受信の確認', `<div class="manage-list">${items.map(row => `<div class="manage-row"><div class="row-body">
-      ${rowLabel(row)}${rowDetail(row)}</div></div>`).join('') || '確認待ちはありません。'}</div>
+      ${rowLabel(row)}${accessHint(row)}${rowDetail(row)}</div></div>`).join('') || '確認待ちはありません。'}</div>
       <div class="manage-actions">${button('識別情報を修正','to-library')}</div>`);
 }
 
@@ -262,7 +275,7 @@ function settings() {
      ${input('STORAGE_CAUTION_PERCENT','容量注意（％）',s.STORAGE_CAUTION_PERCENT,'number')}
      ${input('STORAGE_WARNING_PERCENT','容量警告（％）',s.STORAGE_WARNING_PERCENT,'number')}</div>
      <button type="submit">通知設定を保存</button></form>`) +
-    channels() + version + '<details class="card"><summary>詳細設定と操作履歴</summary>' + panel('録画エンジンの設定', `<form data-form="settings" class="manage-form">
+    '<div id="channel-settings">' + channels() + '</div>' + version + '<details class="card"><summary>詳細設定と操作履歴</summary>' + panel('録画エンジンの設定', `<form data-form="settings" class="manage-form">
      <div class="manage-fields">${input('EPG_URL','EPGStation',s.EPG_URL,'url')}${input('MIRAKURUN_URL','Mirakurun',s.MIRAKURUN_URL,'url')}
      ${input('SCAN_INTERVAL','同期間隔（秒）',s.SCAN_INTERVAL,'number')}${input('ENCODE_PROFILE','エンコードプロファイル',s.ENCODE_PROFILE)}
      ${input('NAS','ストレージのマウント先',s.NAS)}${input('NAS_EXPORT','NFSのエクスポート名',s.NAS_EXPORT)}
@@ -361,6 +374,7 @@ tabs.addEventListener('click', event => {
   const next = event.target.dataset.tab;
   if (next && next !== tab) {
     tab = next;
+    channelFocus = null;
     render();
     if (next === 'library' || next === 'review' || next === 'settings') load().catch(error => notify(error.message,true));
   }
@@ -382,13 +396,22 @@ content.addEventListener('input', event => {
 content.addEventListener('click', async event => {
   const programJump = event.target.closest('[data-jump-program]')?.dataset.jumpProgram;
   if (programJump) { tab = 'recordings'; render(); const row = [...content.querySelectorAll('[data-pid]')].find(el => el.dataset.pid === programJump); row?.scrollIntoView({block:'center'}); row?.classList.add('focus-target'); return; }
+  const jump = event.target.closest('[data-tab-jump]')?.dataset.tabJump;
+  if (jump) { tab = jump; render(); load().catch(error => notify(error.message,true)); return; }
   const reviewWork = event.target.closest('[data-review-work]')?.dataset.reviewWork;
   if (reviewWork) { tab = 'library'; render(); workLibrary.open(reviewWork); return; }
   const action = event.target.dataset.action;
   if (!action) return;
+  if (action === 'to-channels') {
+    channelFocus = event.target.dataset.channel || null;
+    tab = 'settings'; render();
+    content.querySelector('#channel-settings')?.scrollIntoView({block:'start'});
+    return;
+  }
   activeControl = event.target.closest('button');
   try {
     if (action === 'to-library') { tab = 'library'; render(); return; }
+    if (action === 'dry-run') { await send(action); document.querySelector('[data-preview-result]')?.scrollIntoView({block:'nearest', behavior:'smooth'}); return; }
     if (action === 'refresh') return await load();
     if (action === 'start-auto') return await send('start',{mode:'auto'},'自動録画を開始しますか？ 確認後の定期同期で予約されます。');
     if (action === 'resume-manual') return await send('start',{mode:'dry-run'},'手動予約の停止を解除しますか？');
