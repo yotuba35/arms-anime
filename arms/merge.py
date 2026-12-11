@@ -1,7 +1,8 @@
 """Reversible work aliases and read projections; recording ledgers stay untouched."""
 from copy import deepcopy
 from difflib import SequenceMatcher
-from itertools import combinations
+from collections import Counter
+from functools import lru_cache
 import json
 from datetime import datetime
 from .sources import JST
@@ -88,15 +89,47 @@ def duplicate_candidates(catalog, broadcasts, history, episodes):
     def summary(row):
         return {**{k: row.get(k) for k in ("id", "title", "policy", "scope", "latest")},
                 "episodes": len(row["episodes"]), "collected": len(row["collected"])}
-    for a, b in combinations(sorted(works.values(), key=lambda r: r["id"]), 2):
-        first, second = key(a["title"]), key(b["title"])
-        exact = first == second
-        similarity = SequenceMatcher(None, first, second).ratio()
-        if not first or not second or not (exact or min(len(first), len(second)) >= 5 and similarity >= .86):
-            continue
+    ordered = sorted(works.values(), key=lambda r: r["id"])
+    for i, j, similarity, exact in similar_pairs(tuple((row["id"], row["title"]) for row in ordered)):
+        a, b = ordered[i], ordered[j]
         source, target = (b, a) if a["id"].startswith("syoboi:") and not b["id"].startswith("syoboi:") else (a, b)
         candidates.append({"source": summary(source), "target": summary(target),
                            "reason": "同名" if exact else "類似名（別作品・続編の可能性あり）",
-                           "similarity": round(similarity, 3), "exact": exact,
+                           "similarity": similarity, "exact": exact,
                            "recommended": exact and source["id"].startswith("epg:") and target["id"].startswith("syoboi:")})
     return sorted(candidates, key=lambda r: (-r["similarity"], r["target"]["title"]))
+
+
+@lru_cache(maxsize=2)
+def similar_pairs(titles):
+    """Index pairs (i < j) of normalized-equal or >=0.86 similar titles, in the order of an all-pairs scan.
+
+    Depends only on (id, title), so a merge or policy change reuses the cached result. Instead of
+    SequenceMatcher on every pair, equal titles are grouped by hash, and similar ones are narrowed
+    by the length bound 2*min/(la+lb) before the exact ratio is evaluated.
+    """
+    keys = [key(title) for _, title in titles]
+    groups = {}
+    for index, text in enumerate(keys):
+        if text:
+            groups.setdefault(text, []).append(index)
+    exact = {(i, j) for members in groups.values() for n, i in enumerate(members) for j in members[n + 1:]}
+    found = []
+    by_length = sorted((index for index, text in enumerate(keys) if len(text) >= 5), key=lambda index: len(keys[index]))
+    letters = {index: Counter(keys[index]) for index in by_length}
+    for position, j in enumerate(by_length):
+        for i in by_length[:position]:
+            total = len(keys[i]) + len(keys[j])
+            # ratio <= 2*min(len)/total, and <= the shared-character count bound; both are exact upper bounds.
+            if 2 * len(keys[i]) < .86 * total or 2 * sum((letters[i] & letters[j]).values()) < .86 * total:
+                continue
+            first, second = (i, j) if i < j else (j, i)
+            if (first, second) in exact:
+                continue
+            # SequenceMatcher is order-sensitive: score each pair the way the id-ordered scan would.
+            ratio = SequenceMatcher(None, keys[first], keys[second]).ratio()
+            if ratio >= .86:
+                found.append((first, second, round(ratio, 3), False))
+    for first, second in exact:
+        found.append((first, second, round(SequenceMatcher(None, keys[first], keys[second]).ratio(), 3), True))
+    return tuple(sorted(found, key=lambda row: row[:2]))

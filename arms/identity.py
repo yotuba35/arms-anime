@@ -58,6 +58,20 @@ def key(value):
     return re.sub(r"\s+", "", normalize(value).casefold())
 
 
+# Programme-block names and generic labels ("10月スタートアニメ", "新番組"), not works with episodes of their own.
+FRAME_TITLE = re.compile(
+    r"^(?:\d{1,2}|[一二三四五六七八九十]{1,3})月(?:期|スタート|開始|放送開始)?(?:の)?(?:新)?(?:tv|テレビ)?アニメ"
+    r"|^(?:春|夏|秋|冬|今期|新)(?:の|期)?(?:新)?(?:tv|テレビ)?アニメ(?:枠|特集|一覧|情報)?$"
+    r"|^(?:tv|テレビ|劇場|劇場版|新)?アニメ(?:枠|番組|特番|特集|スペシャル)?$"
+    r"|^アニメ(?:特番|特集|ラインナップ)|新番組|pr番組")
+
+
+def is_frame_title(title):
+    """True when a title names a programme block or is a generic label rather than a work."""
+    text = key(MARK.sub("", normalize(title)))
+    return bool(text) and bool(FRAME_TITLE.search(text))
+
+
 def number(match):
     return next(group for group in match.groups() if group is not None) if match else ""
 

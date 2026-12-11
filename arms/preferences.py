@@ -1,7 +1,7 @@
 """Catalog observations and recording preferences stored alongside the booking ledger."""
 import json
 
-from .identity import work_id
+from .identity import is_frame_title, work_id
 
 POLICIES = ("favorite", "priority", "record", "automatic", "low", "exclude")
 RANK = {"favorite": 0, "priority": 1, "record": 2, "automatic": 3, "low": 4}
@@ -126,6 +126,8 @@ def observe_catalog(db, assessments, titles, updated):
         if item["classification"] != "anime":
             continue
         work, identity = item["work_id"], item["identity"]
+        if not identity.get("tid") and is_frame_title(identity["title"]):
+            continue  # A block name or generic label is not kept as a work; the broadcast itself is judged as before.
         season = identity["season"] or ""
         db.execute("INSERT OR IGNORE INTO catalog_works(id,title) VALUES (?,?)", (work, identity["title"]))
         if identity["confidence"] != "low":

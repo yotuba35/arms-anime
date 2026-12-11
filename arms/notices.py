@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from .identity import is_frame_title
 from .sources import JST
 from .program_content import notice_overview
 from .safety import storage_floor
@@ -148,7 +149,8 @@ def observe_premieres(db, assessments, source_data, now=None):
     linked = {row["work_id"] for group in epg.values() for row in group}
     for row in assessments:
         ident = row["identity"]
-        if (row["work_id"] in linked or ident.get("tid") or row["classification"] != "anime" or
+        # Block names are not registered as works (see observe_catalog), so they cannot be premieres either.
+        if (row["work_id"] in linked or ident.get("tid") or row["classification"] != "anime" or is_frame_title(ident["title"]) or
                 not row.get("explicit_premiere") or ident["episode"] != "1" or
                 ident["confidence"] == "low" or "[再]" in row["name"] or "【再】" in row["name"]):
             continue

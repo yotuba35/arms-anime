@@ -4,7 +4,7 @@ const workLibrary = (() => {
   const icons = {favorite:'★', priority:'↑', record:'●', automatic:'✦', low:'↓', exclude:'⊘'};
   const labels = policyNames;
   const filters = {all:'すべて', favorite:'お気に入り', priority:'優先', record:'録画対象', automatic:'おまかせ',
-    exclude:'除外', unanswered:'未設定・未回答', season:'今期の新作', collected:'収録済み', uncollected:'未収録'};
+    exclude:'除外', unanswered:'未設定・未回答', season:'今期の新作', collected:'収録済み', uncollected:'未収録', frame:'枠名・総称'};
   const view = {query:'', filter:'all', genre:'', series:'', sort:'title', page:0, selected:new Set(), expanded:new Set(), detail:null, returnY:0};
   const feedback = new Map();
   const contentByWork = new Map();
@@ -32,6 +32,7 @@ const workLibrary = (() => {
       if (!mergedTitles.has(target)) mergedTitles.set(target, []);
       mergedTitles.get(target).push(title);
     }
+    const frames = new Set(state.frame_works || []);
     const add = (id, title) => {
       if (!id) return;
       id = state.aliases?.[id] || id;
@@ -42,7 +43,7 @@ const workLibrary = (() => {
         const facts = observations.flatMap(source => source.facts || []);
         const genres = [...new Set(facts.filter(f => f.kind === 'genre' && f.confidence === 'high').map(f => f.value))];
         const ages = [...new Set(facts.filter(f => f.kind === 'age' && f.confidence === 'high').map(f => f.value))];
-        byId.set(id, {id, legacy, ...entry,
+        byId.set(id, {id, legacy, ...entry, frame:frames.has(id),
           title:legacy.title || entry.title || title || id, editable:Boolean(catalog.works?.[id] || state.works?.[id]),
           genres, ages, facts, aliases:[...new Set([...(mergedTitles.get(id) || []), ...observations.flatMap(s =>
             [s.alias,s.title,...(s.aliases || [])])].filter(name => name && name !== (legacy.title || entry.title || title)))],
@@ -116,7 +117,10 @@ const workLibrary = (() => {
       const inherited = state.catalog?.series?.[work.series]?.policy;
       if (!terms.every(term => work.search.includes(term)) || (view.genre && !work.genres.includes(view.genre)) ||
           (view.series && work.series !== view.series)) return false;
+      // Block names and generic labels stay out of the work list; they have their own filter.
+      if (work.frame !== (view.filter === 'frame')) return false;
       switch (view.filter) {
+        case 'frame': return true;
         case 'all': return true;
         case 'record': return ['favorite','priority','record','low'].includes(policy) ||
           ((!policy || policy === 'automatic') && ['favorite','priority','record','low'].includes(inherited));
@@ -178,7 +182,7 @@ const workLibrary = (() => {
 
   function card(work, index) {
     const series = state.catalog?.series?.[work.series];
-    const info = [...(work.genres.length ? work.genres : work.overview?.genres || []).slice(0,2), series?.title].filter(Boolean).join(' · ');
+    const info = [work.frame ? '枠名・総称（作品としては扱いません）' : '', ...(work.genres.length ? work.genres : work.overview?.genres || []).slice(0,2), series?.title].filter(Boolean).join(' · ');
     return `<article class="work-card" data-card="${attr(work.id)}" data-active="${view.detail === work.id}">
       <div class="work-card-head">${artwork(work)}
         <div class="work-card-heading"><h3><button class="work-title" type="button" data-open="${attr(work.id)}">${escape(work.title)}</button></h3>
@@ -206,6 +210,7 @@ const workLibrary = (() => {
     const shown = found.slice(view.page * pageSize, (view.page+1)*pageSize);
     root.querySelector('.work-grid').innerHTML = shown.map(card).join('') ||
       '<p class="work-empty">条件に一致する作品がありません。</p>';
+    root.querySelector('.work-frame-note').hidden = view.filter !== 'frame';
     root.querySelector('.work-count').textContent = found.length ? `${found.length.toLocaleString('ja-JP')}作品 · ${view.page*pageSize+1}〜${view.page*pageSize+shown.length}件目` : '0作品';
     root.querySelector('.work-pagination').innerHTML = last ?
       `<button type="button" data-page="-1" ${view.page ? '' : 'disabled'}>‹ 前へ</button><span>${view.page+1} / ${last+1}</span>
@@ -549,7 +554,9 @@ const workLibrary = (() => {
   function mount() {
     if (!root?.isConnected) {
       content.innerHTML = `<div class="work-library">
-        <div class="work-list-side"><div class="work-duplicates"></div>
+        <div class="work-list-side">
+          <p class="work-role"><strong>作品は、検知した番組の台帳です。</strong>録画方針（録画・優先・除外など）と収録履歴は作品ごとにここで決まり、以後の放送を録画するかの判定に使われます。<br>「○月スタートアニメ」のような枠名・総称は作品に含めず、絞り込みの「枠名・総称」にまとめています。</p>
+          <div class="work-duplicates"></div>
           <section class="work-toolbar" aria-label="作品を絞り込む">
             <label class="work-search"><span aria-hidden="true">⌕</span><input type="search" name="work-query" aria-label="作品名・別名で検索" placeholder="作品名・別名で検索" value="${attr(view.query)}"></label>
             <div class="work-filter-chips">${Object.entries(filters).map(([key,label])=>`<button type="button" data-work-filter="${key}" aria-pressed="${view.filter===key}" ${key === 'record' ? 'title="お気に入り・優先・録画・低優先のいずれかを設定した作品"' : ''}>${label}</button>`).join('')}</div>
@@ -560,6 +567,7 @@ const workLibrary = (() => {
           ${['exclude','favorite','record','automatic'].map(key=>`<button type="button" data-bulk="${key}">${icons[key]} ${labels[key]}</button>`).join('')}
           <button type="button" class="work-link" data-clear-selection>選択を解除</button></div></div>
           <div class="work-list-heading"><h2>作品一覧</h2><p class="sub work-bulk-notice" role="status"></p><p class="sub work-count"></p></div>
+          <p class="sub work-frame-note" hidden>「○月スタートアニメ」「新番組」などの枠名・総称です。通常の作品一覧には含めていません。新しく検知した場合も作品として登録しません（放送枠の録画判定は従来どおりです）。</p>
           <div class="work-grid"></div><div class="work-pagination" aria-label="作品一覧のページ"></div>
         </div><aside class="work-detail" aria-labelledby="work-detail-title" hidden></aside></div>`;
       root = content.querySelector('.work-library');

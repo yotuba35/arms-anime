@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .booking import entries, update_entry
 from .config import OVERRIDES, VERSION, setting
-from .identity import canonical_number, key, serialized_work_id
+from .identity import canonical_number, is_frame_title, key, serialized_work_id
 from .notices import NOTIFICATION_DEFAULTS, season_rows, storage_status
 from .operation import Runtime, cancel_future, stop, utc_ms
 from .recording_state import axes, retry_allowed
@@ -246,6 +246,10 @@ class Engine:
             for row in history:
                 row["title"] = policy["works"].get(row["work"], {}).get("title") or catalog["works"].get(row["work"], {}).get("title") or row["title"]
             candidates = duplicate_candidates(catalog, broadcasts, history, library_episodes)
+            frames = sorted({work for work, entry in catalog["works"].items() if is_frame_title(entry["title"])}
+                            | {row["work_id"] for row in broadcasts if row["classification"] == "anime"
+                               and not row["identity"].get("tid") and is_frame_title(row["identity"].get("title"))}
+                            | {row["work"] for row in history if is_frame_title(row["title"])})
             projected = effective_policy(policy)
             overviews = {}
             for work, overview in program_summaries(db, datetime.now(JST).isoformat()).items():
@@ -298,7 +302,7 @@ class Engine:
                 "broadcasts": [row for row in broadcasts if row["classification"] in {"anime", "unknown"}
                                and row["decision"] != "started_or_past"],
                 "works": projected["works"], "aliases": policy["aliases"], "episodes": projected["episodes"], "catalog": catalog,
-                "duplicate_candidates": candidates, "merge_history": policy.get("merge_history", []),
+                "frame_works": frames, "duplicate_candidates": candidates, "merge_history": policy.get("merge_history", []),
                 "original_titles": {work: entry["title"] for work, entry in raw_catalog["works"].items()},
                 "library_history": history, "library_episodes": library_episodes, "program_overviews": overviews,
                 "bookings": [{field: row.get(field) for field in
@@ -522,9 +526,13 @@ class Engine:
     @staticmethod
     def edit_catalog(db, policy, cmd):
         action = cmd.operation
-        rows = rows_for(db, cmd.run) if cmd.run is not None or action in {"correct", "split"} else {}
-        known = ({row["work_id"] for row in rows.values()} | policy["works"].keys()
-                 | {work for work, in db.execute("SELECT id FROM catalog_works")})
+        known = policy["works"].keys() | {work for work, in db.execute("SELECT id FROM catalog_works")}
+        # Reading every broadcast row costs about a second; it is only needed to resolve works that
+        # exist solely in the latest scan, so merges between catalog works skip it.
+        scan_only = action in {"work", "episode", "merge"} and not {cmd.work, cmd.target} - {None, ""} <= known
+        rows = rows_for(db, cmd.run) if (cmd.run is not None and action != "unmerge" and (
+            scan_only or action not in {"work", "episode", "merge"})) or action in {"correct", "split"} else {}
+        known = known | {row["work_id"] for row in rows.values()}
         if action in {"work", "episode", "merge"} and cmd.work and cmd.work not in known:
             require_catalog_works(db, policy, [cmd.work])
             known.add(cmd.work)
