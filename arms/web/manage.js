@@ -15,7 +15,7 @@ theme.addEventListener('click', () => {
 });
 const tabNames = {monitor:'ホーム',library:'作品',recordings:'録画',review:'確認',settings:'設定'};
 const preferenceNames = policyNames;
-let csrf = '', state = null, tab = 'monitor', poll = null;
+let authInfo = {sessions:[]}, csrf = '', state = null, tab = 'monitor', poll = null;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
 const jst = new Intl.DateTimeFormat('ja-JP', {timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',
   weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -26,7 +26,7 @@ const when = value => {
 const notify = (text, error = false, busy = false) => { message.textContent = text; message.dataset.error = error; message.dataset.busy = busy; };
 const status = value => ({
   'dry-run':'プレビューのみ（予約は書き込みません）',trial:'試験運用（承認済みの枠を予約します）',auto:'自動録画（対象の枠を自動で予約します）',running:'処理中',done:'完了',error:'エラー',
-  candidate:'録画候補',alternative:'代替放送枠',reserved:'予約済み',recorded:'録画完了（変換前）',
+  started_or_past:'放送開始済み・過去の放送', excluded:'録画対象外（アニメ以外・情報番組等）', other:'アニメ対象外', anime:'判定未完了', candidate:'録画候補',alternative:'代替放送枠',reserved:'予約済み',recorded:'録画完了（変換前）',
   recording:'録画中',encoding:'変換中',collected:'収録済み',completed:'収録済み',review:'確認待ち',
   failed:'録画失敗',waiting_rerun:'再放送待ち',operator_review:'話数の確認待ち',
   operator_excluded:'録画対象外',access_review:'受信・契約の確認待ち',channel_excluded:'チャンネル対象外',
@@ -66,6 +66,7 @@ function loginForm() {
 async function load() {
   clearTimeout(poll);
   const next = await api('state');
+  authInfo = await api('sessions');
   if (!state || next.revision >= state.revision) state = next;
   tabs.hidden = logout.hidden = false;
   render();
@@ -172,7 +173,7 @@ function rowDetail(row, extra = []) {
 const bookingResult = row => row.recording_state === 'success' && !completionBasis(row).verified ? '録画完了（未検証）' : recording(row.recording_state);
 
 function recordings() {
-  const options = state.broadcasts.map(row => `<div class="manage-row" data-pid="${escape(row.program_id)}" data-search="${escape(episodeName(row.name))}"><input id="select-${escape(row.program_id)}" name="selected" value="${row.program_id}" type="checkbox" aria-label="${escape(episodeName(row.name))}" ${['candidate','alternative'].includes(row.decision) ? '' : 'disabled'}><div class="row-body"><label for="select-${escape(row.program_id)}">${rowLabel(row)}</label>${rowDetail(row)}</div></div>`).join('');
+  const options = state.broadcasts.map(row => `<div class="manage-row ${['candidate','alternative'].includes(row.decision) ? 'selectable' : 'unselectable'}" data-pid="${escape(row.program_id)}" data-search="${escape(episodeName(row.name))}"><input id="select-${escape(row.program_id)}" name="selected" value="${row.program_id}" type="checkbox" aria-label="${escape(episodeName(row.name))}" ${['candidate','alternative'].includes(row.decision) ? '' : 'disabled'}><div class="row-body"><label for="select-${escape(row.program_id)}">${rowLabel(row)}</label>${['candidate','alternative'].includes(row.decision) ? '' : `<small class="selection-reason">${escape(status(row.decision) || '状態未確認')}のため選択できません</small>`}${rowDetail(row)}</div></div>`).join('');
   return panel('候補・代替放送枠・重複判定', `<form class="manage-form" data-form="approve">
       ${input('query','番組名で絞り込む','','search')}
       <div class="manage-list">${options || '同期後に候補が表示されます。'}</div>
@@ -230,12 +231,20 @@ const notificationFields = {
   DISCORD_NOTIFY_CONFLICT:'録画枠の競合確認の通知',
 };
 
+function securitySettings() {
+  return panel('パスワード変更', authInfo.password_change_available ? `<form data-form="password" class="manage-form">
+    <label>現在のパスワード<input name="current_password" type="password" required maxlength="512" autocomplete="current-password"></label>
+    <label>新パスワード（16文字以上）<input name="new_password" type="password" required minlength="16" maxlength="512" autocomplete="new-password"></label>
+    <p>変更後、このセッション以外はログアウトします。</p><button type="submit">パスワードを変更</button></form>` : '<p>画面からの変更にはADMIN_PASSWORD_FILEでの起動と、保存先ディレクトリの書き込み権限が必要です。</p>') +
+    panel('ログイン中のセッション', authInfo.sessions.map(row => `<form data-form="revoke-session" class="manage-form"><input type="hidden" name="id" value="${escape(row.id)}"><p>${row.current ? 'このセッション' : '他のセッション'} · ログイン ${escape(when(row.created_at * 1000))} · 有効期限 ${escape(when(row.expires_at * 1000))}</p><button type="submit">${row.current ? 'このセッションをログアウト' : '失効させる'}</button></form>`).join(''));
+}
+
 function settings() {
   const s = state.settings;
   const binary = [['true','はい'],['false','いいえ']];
   const version = panel('ARMs', `<p>v${escape(state.version || '不明')}</p>`);
   const attrs = Object.entries(state.catalog?.attributes || {});
-  return panel('嗜好設定', `<form data-form="attribute" class="manage-form"><div class="manage-fields">
+  return securitySettings() + panel('嗜好設定', `<form data-form="attribute" class="manage-form"><div class="manage-fields">
      ${select('kind','分類',[['genre','ジャンル'],['age','対象年齢']])}
      ${input('title','分類名')}${select('interest','録画方針',[['normal','普通'],['priority','優先'],['exclude','除外']])}</div>
      <button type="submit">嗜好を保存</button></form>
@@ -353,7 +362,7 @@ tabs.addEventListener('click', event => {
   if (next && next !== tab) {
     tab = next;
     render();
-    if (next === 'library' || next === 'review') load().catch(error => notify(error.message,true));
+    if (next === 'library' || next === 'review' || next === 'settings') load().catch(error => notify(error.message,true));
   }
 });
 document.addEventListener('visibilitychange', () => {
@@ -403,6 +412,17 @@ content.addEventListener('submit', async event => {
       case 'login': {
         csrf = (await api('login',{password:values.get('password')})).csrf;
         notify('ログインしました。');
+        return await load();
+      }
+      case 'password': {
+        await api('password', {current_password:values.get('current_password'), new_password:values.get('new_password')});
+        form.reset();
+        notify('パスワードを変更し、他のセッションを失効しました。');
+        return await load();
+      }
+      case 'revoke-session': {
+        await api('sessions/revoke', {id:get('id')});
+        notify('セッションを失効しました。');
         return await load();
       }
       case 'mode': return await send('mode',{mode:get('mode')},'運用モードを変更しますか？');
