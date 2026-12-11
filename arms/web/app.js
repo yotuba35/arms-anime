@@ -43,10 +43,10 @@ function link(url, label='EPGStation ↗') {
   return /^https?:\/\//.test(url || '') ? `<a href="${safe(url)}" target="_blank" rel="noopener">${safe(label)}</a>` : '';
 }
 function heading(name, description, tags='') {
-  return `<header class="page-title"><div><h1>${safe(name)}</h1><p>${safe(description)}</p></div><div class="tags">${tags}</div></header>`;
+  return `<header class="page-title fun-page-title"><span class="fun-buddy" aria-hidden="true"></span><div><h1>${safe(name)}</h1><p>${safe(description)}</p></div><div class="tags">${tags}</div></header>`;
 }
 function card(title, body, action='') {
-  return `<section class="card"><div class="section-head"><h2>${safe(title)}</h2>${action}</div>${body}</section>`;
+  return `<section class="card fun-card tone-sky"><div class="section-head"><h2><span class="fun-icon" aria-hidden="true">✨</span>${safe(title)}</h2>${action}</div>${body}</section>`;
 }
 function list(items, empty='データはありません。') {
   return items.length ? `<ul class="rows">${items.map(s=>`<li>${s}</li>`).join('')}</ul>` : `<p class="empty">${safe(empty)}</p>`;
@@ -425,6 +425,7 @@ async function navigate(focus=false) {
   document.title=pages[view][0]+' · ARMs';
   document.querySelector('#breadcrumb').textContent=pages[view][0];
   document.querySelectorAll('nav a').forEach(a=>a.hash.split('/')[0]==='#'+view?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+  content.dataset.screen=view;
   content.setAttribute('aria-busy','true');
   try {
     const response=await fetch('/ui/api/'+view,{cache:'no-store'});

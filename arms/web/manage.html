@@ -6,14 +6,15 @@
   <meta name="color-scheme" content="light dark">
   <title>ARMs · 録画管理</title>
   <link rel="icon" type="image/svg+xml" href="/ui/assets/favicon.svg">
-  <link rel="stylesheet" href="/ui/assets/style.css">
-  <link rel="stylesheet" href="/ui/assets/manage.css">
-  <link rel="stylesheet" href="/ui/assets/manage-library.css">
-  <link rel="stylesheet" href="/ui/assets/manage-home.css">
-  <script src="/ui/assets/vocab.js" defer></script>
-  <script src="/ui/assets/manage-library.js" defer></script>
-  <script src="/ui/assets/manage-home.js" defer></script>
-  <script src="/ui/assets/manage.js" defer></script>
+  <link rel="stylesheet" href="/ui/assets/style.css?v=phase-h-20261212">
+  <link rel="stylesheet" href="/ui/assets/manage.css?v=phase-h-20261212">
+  <link rel="stylesheet" href="/ui/assets/manage-library.css?v=phase-h-20261212">
+  <link rel="stylesheet" href="/ui/assets/manage-home.css?v=phase-h-20261212">
+  <script src="/ui/assets/vocab.js?v=phase-h-20261212" defer></script>
+  <script src="/ui/assets/manage-library.js?v=phase-h-20261212" defer></script>
+  <script src="/ui/assets/manage-home.js?v=phase-h-20261212" defer></script>
+  <script src="/ui/assets/manage.js?v=phase-h-20261212" defer></script>
+  <link rel="stylesheet" href="/ui/assets/playful.css?v=phase-h-20261212">
 </head>
 <body>
   <div class="manage-shell">
@@ -26,11 +27,11 @@
       <h1 id="manage-title">ARMs</h1>
       <p id="manage-message" role="status" aria-live="polite"></p>
       <nav id="manage-tabs" class="manage-tabs" aria-label="メインメニュー" hidden>
-        <button type="button" data-tab="monitor">ホーム</button>
-        <button type="button" data-tab="library">作品</button>
-        <button type="button" data-tab="recordings">録画</button>
-        <button type="button" data-tab="review">確認</button>
-        <button type="button" data-tab="settings">設定</button>
+        <button type="button" data-tab="monitor"><span aria-hidden="true">🏠</span> ホーム</button>
+        <button type="button" data-tab="library"><span aria-hidden="true">📚</span> 作品</button>
+        <button type="button" data-tab="recordings"><span aria-hidden="true">🎬</span> 録画</button>
+        <button type="button" data-tab="review"><span aria-hidden="true">🔎</span> 確認</button>
+        <button type="button" data-tab="settings"><span aria-hidden="true">⚙️</span> 設定</button>
       </nav>
       <section id="manage-content" aria-label="設定内容"></section>
     </main>

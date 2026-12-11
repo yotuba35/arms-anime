@@ -545,7 +545,7 @@ const workLibrary = (() => {
     const candidates = state.duplicate_candidates || [];
     const history = state.merge_history || [];
     const candidateCard = pair => `<article class="card"><p>${escape(pair.reason)}</p>${summary(pair.source)}<p>↓ 統合先 ${pair.recommended ? '（推奨：しょぼいカレンダー）' : '（確認してください）'}</p>${summary(pair.target)}${mergeForm(pair.source,pair.target,'この組を統合')}<details><summary>統合先と統合元を入れ替える</summary><p>残る作品（統合先）: ${escape(pair.source.title)} (${escape(pair.source.id)})。統合元: ${escape(pair.target.title)} (${escape(pair.target.id)})。</p><p>しょぼいカレンダー作品をEPG作品に寄せると、安定した作品IDを統合先に使えないため推奨しません。</p>${mergeForm(pair.target,pair.source,'上記の統合先へ入れ替えて統合')}</details></article>`;
-    return `<section class="card manage-panel"><h2>重複作品の候補 (${candidates.length})</h2><p class="sub">同名でも別作品・続編の場合があります。話数と収録状況をご確認ください。統合先の明示方針を優先し、未設定なら統合元を引き継ぎます。</p>
+    return `<section class="card manage-panel fun-card tone-sun"><h2><span class="fun-icon" aria-hidden="true">🔎</span>重複作品の候補 (${candidates.length})</h2><p class="sub">同名でも別作品・続編の場合があります。話数と収録状況をご確認ください。統合先の明示方針を優先し、未設定なら統合元を引き継ぎます。</p>
       ${candidates.slice(0,3).map(candidateCard).join('') || '<p>現在、重複候補はありません。</p>'}
       ${candidates.length > 3 ? `<details><summary>残り ${candidates.length - 3}組の候補を表示</summary>${candidates.slice(3).map(candidateCard).join('')}</details>` : ''}
       <details><summary>統合履歴 (${history.length})</summary><p class="sub">取り消しで元の話・収録履歴・観測データ・方針を再表示します。統合後に統合先へ追加された情報は統合先に残ります。関連する統合は新しい順に取り消してください。</p>${[...history].reverse().map(row => `<article><p>${escape(row.source_title || row.source)} → ${escape(row.target_title || row.target)} · ${escape(when(row.at))} · ${row.active ? '統合中' : '取り消し済み'}</p>${row.active ? `<form data-form="unmerge"><input type="hidden" name="work" value="${attr(row.source)}"><button type="submit">統合を取り消す</button></form>` : ''}</article>`).join('') || '<p>履歴はありません。旧版の統合は取り消し対象外です。</p>'}</details></section>`;
@@ -555,7 +555,7 @@ const workLibrary = (() => {
     if (!root?.isConnected) {
       content.innerHTML = `<div class="work-library">
         <div class="work-list-side">
-          <p class="work-role"><strong>作品は、検知した番組の台帳です。</strong>録画方針（録画・優先・除外など）と収録履歴は作品ごとにここで決まり、以後の放送を録画するかの判定に使われます。<br>「○月スタートアニメ」のような枠名・総称は作品に含めず、絞り込みの「枠名・総称」にまとめています。</p>
+          <p class="work-role fun-work-intro"><strong>作品は、検知した番組の台帳です。</strong>録画方針（録画・優先・除外など）と収録履歴は作品ごとにここで決まり、以後の放送を録画するかの判定に使われます。<br>「○月スタートアニメ」のような枠名・総称は作品に含めず、絞り込みの「枠名・総称」にまとめています。</p>
           <div class="work-duplicates"></div>
           <section class="work-toolbar" aria-label="作品を絞り込む">
             <label class="work-search"><span aria-hidden="true">⌕</span><input type="search" name="work-query" aria-label="作品名・別名で検索" placeholder="作品名・別名で検索" value="${attr(view.query)}"></label>
