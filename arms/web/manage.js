@@ -6,6 +6,7 @@ const tabs = document.querySelector('#manage-tabs');
 const title = document.querySelector('#manage-title');
 const theme = document.querySelector('#theme');
 const logout = document.querySelector('#logout');
+const authBanner = document.querySelector('#manage-auth-banner');
 const scheme = window.matchMedia('(prefers-color-scheme: dark)');
 document.documentElement.dataset.theme = localStorage.getItem('arm-theme') || (scheme.matches ? 'dark' : 'light');
 theme.addEventListener('click', () => {
@@ -15,7 +16,7 @@ theme.addEventListener('click', () => {
 });
 const tabNames = {monitor:'ホーム',library:'作品',recordings:'録画',review:'確認',settings:'設定'};
 const preferenceNames = policyNames;
-let authInfo = {sessions:[]}, csrf = '', state = null, tab = 'monitor', poll = null, channelFocus = null;
+let authInfo = {sessions:[]}, authMode = 'password', csrf = '', state = null, tab = 'monitor', poll = null, channelFocus = null;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
 const jst = new Intl.DateTimeFormat('ja-JP', {timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',
   weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -47,7 +48,7 @@ async function api(path, payload) {
   });
   const data = await response.json();
   if (!response.ok) {
-    if (response.status === 401 && path !== 'login') loginForm();
+    if (response.status === 401 && path !== 'login') await showLogin();
     const error = new Error(typeof data.detail === 'string' ? data.detail : '入力内容を確認してください。');
     error.status = response.status;
     throw error;
@@ -59,16 +60,35 @@ function loginForm() {
   clearTimeout(poll);
   csrf = '';
   title.textContent = 'ARMs';
-  tabs.hidden = logout.hidden = true;
-  content.innerHTML = panel('管理者ログイン', '<form class="manage-form" data-form="login"><label>パスワード<input name="password" type="password" required autocomplete="current-password"></label><div><button type="submit">ログイン</button></div></form>');
+  tabs.hidden = logout.hidden = authBanner.hidden = true;
+  const account = authMode === 'users' ? '<label>ユーザーID<input name="login" required maxlength="64" autocomplete="username" autocapitalize="none" spellcheck="false"></label>' : '';
+  content.innerHTML = panel('管理者ログイン', `<form class="manage-form" data-form="login">${account}<label>パスワード<input name="password" type="password" required autocomplete="current-password"></label><div><button type="submit">ログイン</button></div></form>`);
+}
+// The login form depends on the current mode (shared password or ID and password); ask the server which one applies.
+async function showLogin() {
+  try { authMode = (await (await fetch('/admin/session', {cache:'no-store'})).json()).mode || authMode; } catch { /* keep the last known mode */ }
+  loginForm();
+}
+// After a login change the session is new: pick up the open-mode token or return to the login form.
+async function resume(text) {
+  const session = await api('session');
+  authMode = session.mode || authMode;
+  if (!session.authenticated) { loginForm(); notify(text); return; }
+  csrf = session.csrf;
+  await load();
+  notify(text);
 }
 
 async function load() {
   clearTimeout(poll);
   const next = await api('state');
   authInfo = await api('sessions');
+  authMode = authInfo.mode || authMode;
   if (!state || next.revision >= state.revision) state = next;
-  tabs.hidden = logout.hidden = false;
+  const open = authInfo.login_enabled === false;
+  tabs.hidden = false;
+  logout.hidden = open;
+  authBanner.hidden = !open;
   render();
   if (state.job.status === 'running') poll = setTimeout(checkJob, 1200);
 }
@@ -219,20 +239,126 @@ function subscriptionLabel(row) {
     ((row.type || row.channel_type) === 'GR' || (row.observed_free > 0 && !row.observed_paid)));
   return free ? '無料' : subscription === 'subscribed' ? '契約あり' : subscription === 'unsubscribed' ? '契約なし' : '未確認';
 }
+// Channel list filters. Rows that fail a filter are hidden, and bulk selection and "apply" only ever reach rows that are
+// both selected and shown, so a selection hidden by a filter is never changed by accident.
+const channelTypeNames = [['GR','地デジ'],['BS','BS'],['CS','CS'],['other','その他']];
+const channelFilterDefaults = () => ({query:'', types:[], subscription:'', reception:'', enabled:''});
+let channelFilter = channelFilterDefaults(), channelSelected = new Set();
+const channelTypeKey = row => ['GR','BS','CS'].includes(row.type) ? row.type : 'other';
+const subscriptionKey = row => ({'無料':'free','契約あり':'subscribed','契約なし':'unsubscribed'})[subscriptionLabel(row)] || 'unknown';
+// The stored policy is newer than the last sync's assessment, and "auto" means the synced value applies.
+const channelReception = row => row.policy?.reception && row.policy.reception !== 'auto' ? row.policy.reception : (row.reception || 'unknown');
+const channelEnabled = row => !row.policy?.excluded;
+function channelMatches(row, filter) {
+  const query = filter.query.trim().toLocaleLowerCase();
+  return (!query || String(row.name ?? '').toLocaleLowerCase().includes(query))
+    && (!filter.types.length || filter.types.includes(channelTypeKey(row)))
+    && (!filter.subscription || subscriptionKey(row) === filter.subscription)
+    && (!filter.reception || channelReception(row) === filter.reception)
+    && (!filter.enabled || (filter.enabled === 'on') === channelEnabled(row));
+}
+function channelScope(rows = state.channels, filter = channelFilter, selected = channelSelected) {
+  const visibleIds = new Set(rows.filter(row => channelMatches(row, filter)).map(row => String(row.id)));
+  const known = new Set(rows.map(row => String(row.id)));
+  const chosen = [...selected].filter(id => known.has(id));
+  const applyIds = chosen.filter(id => visibleIds.has(id));
+  return {total:rows.length, shown:visibleIds.size, selected:chosen.length, applying:applyIds.length,
+    hidden:chosen.length - applyIds.length, applyIds, visibleIds};
+}
+const channelSummary = scope => `全${scope.total}局 · 表示中${scope.shown}局 · 選択中${scope.selected}局（表示中${scope.applying}局・非表示${scope.hidden}局）`;
+const channelWarning = scope => `フィルターで隠れている選択が${scope.hidden}局あります。適用されるのは表示中の選択${scope.applying}局だけです。`;
+const channelSubmitLabel = scope => scope.applying ? `表示中の選択${scope.applying}局に適用` : '適用するチャンネルを選択してください';
+function channelRow(row, visible, picked) {
+  const id = String(row.id), p = row.policy || {};
+  return `<div class="manage-row" data-channel-id="${escape(id)}" ${visible ? '' : 'hidden'}><input id="channel-${escape(id)}" name="selected" value="${escape(id)}" type="checkbox" ${picked ? 'checked' : ''}><div class="row-body"><label for="channel-${escape(id)}"><strong>${escape(row.name)}</strong>
+      <small>${escape(row.type)} · ${p.excluded ? '無効' : '有効'} · 受信 ${escape(status(channelReception(row)))} · 契約 ${escape(subscriptionLabel(row))} · 実視聴 ${escape(status(p.viewing || 'unknown'))}</small></label></div></div>`;
+}
 function channels() {
-  const options = state.channels.map(row => {
-    const p = row.policy || {};
-    return `<div class="manage-row" data-search="${escape(row.name)}"><input id="channel-${escape(row.id)}" name="selected" value="${row.id}" type="checkbox"><div class="row-body"><label for="channel-${escape(row.id)}"><strong>${escape(row.name)}</strong>
-      <small>${escape(row.type)} · ${p.excluded ? '無効' : '有効'} · 受信 ${escape(status(p.reception || row.reception))} · 契約 ${escape(subscriptionLabel(row))} · 実視聴 ${escape(status(p.viewing || 'unknown'))}</small></label></div></div>`;
-  }).join('');
+  const f = channelFilter, rows = state.channels;
+  const known = new Set(rows.map(row => String(row.id)));
+  channelSelected = new Set([...channelSelected].filter(id => known.has(id)));
+  const scope = channelScope();
+  const types = channelTypeNames.filter(([key]) => key !== 'other' || rows.some(row => channelTypeKey(row) === 'other'));
+  const all = ['','すべて'];
   const unchanged = ['','変更しない'];
   return panel('チャンネルを選択して設定', `<form class="manage-form" data-form="channels">
-      ${input('query','チャンネル名で絞り込む','','search')}<div class="manage-list">${options || '同期後にチャンネルが表示されます。'}</div>
+      <fieldset class="channel-types"><legend>種別（複数選択可）</legend>${types.map(([key, name]) =>
+        `<label class="channel-chip"><input name="filter-type" value="${key}" type="checkbox" ${f.types.includes(key) ? 'checked' : ''}> ${name}</label>`).join('')}</fieldset>
+      <div class="manage-fields">${select('filter-subscription','契約状態で絞り込む',[all,['unknown','未確認'],['subscribed','契約あり'],['unsubscribed','契約なし'],['free','無料']],f.subscription)}
+      ${select('filter-reception','受信状態で絞り込む',[all,['unknown','未確認'],['available','受信可'],['unavailable','受信不可']],f.reception)}
+      ${select('filter-enabled','有効・無効で絞り込む',[all,['on','有効'],['off','無効']],f.enabled)}</div>
+      ${input('query','チャンネル名で絞り込む',f.query,'search')}
+      <div class="manage-actions channel-bulk"><button type="button" data-action="channel-select-visible">表示中をすべて選択</button>
+        <button type="button" data-action="channel-clear">選択解除</button>
+        <button type="button" data-action="channel-filter-reset">絞り込みをリセット</button></div>
+      <p class="channel-summary" data-channel-summary role="status" aria-live="polite">${escape(channelSummary(scope))}</p>
+      <p class="channel-warning" data-channel-warning role="alert" ${scope.hidden ? '' : 'hidden'}><span data-channel-warning-text>${escape(channelWarning(scope))}</span>
+        <button type="button" data-action="channel-clear-hidden">隠れた選択を解除</button></p>
+      <div class="manage-list">${rows.map(row => channelRow(row, scope.visibleIds.has(String(row.id)), channelSelected.has(String(row.id)))).join('')}
+        <p class="channel-empty" data-channel-empty ${rows.length && !scope.shown ? '' : 'hidden'}>条件に合うチャンネルがありません。</p>
+        ${rows.length ? '' : '<p>同期後にチャンネルが表示されます。</p>'}</div>
       <div class="manage-fields">${select('included','録画対象',[unchanged,['true','有効'],['false','無効']])}
       ${select('reception','受信状態',[unchanged,['auto','自動'],['available','受信可'],['unavailable','受信不可'],['unknown','未確認']])}
       ${select('subscription','契約状態',[unchanged,['subscribed','契約あり'],['unsubscribed','契約なし'],['unknown','未確認']])}
       ${select('viewing','実視聴確認',[unchanged,['confirmed','確認済み'],['failed','視聴不可'],['unknown','未確認']])}</div>
-      <div><button type="submit">選択チャンネルに適用</button></div></form>`);
+      <div><button type="submit" data-channel-submit ${scope.applying ? '' : 'disabled'}>${escape(channelSubmitLabel(scope))}</button></div></form>`);
+}
+function readChannelFilter(form) {
+  const data = new FormData(form);
+  channelFilter = {query:String(data.get('query') ?? ''), types:data.getAll('filter-type').map(String),
+    subscription:String(data.get('filter-subscription') ?? ''), reception:String(data.get('filter-reception') ?? ''),
+    enabled:String(data.get('filter-enabled') ?? '')};
+}
+// Re-evaluates visibility, checkboxes and the counts without redrawing, so typing and focus are not interrupted.
+function refreshChannels(form) {
+  const scope = channelScope();
+  for (const row of form.querySelectorAll('[data-channel-id]')) {
+    row.hidden = !scope.visibleIds.has(row.dataset.channelId);
+    row.querySelector('input[name=selected]').checked = channelSelected.has(row.dataset.channelId);
+  }
+  form.querySelector('[data-channel-summary]').textContent = channelSummary(scope);
+  const warning = form.querySelector('[data-channel-warning]');
+  warning.hidden = !scope.hidden;
+  warning.querySelector('[data-channel-warning-text]').textContent = channelWarning(scope);
+  const empty = form.querySelector('[data-channel-empty]');
+  if (empty) empty.hidden = !state.channels.length || scope.shown > 0;
+  const submit = form.querySelector('[data-channel-submit]');
+  submit.textContent = channelSubmitLabel(scope);
+  submit.disabled = !scope.applying;
+}
+function channelEvent(event) {
+  const form = event.target.closest?.('form[data-form=channels]');
+  if (!form) return false;
+  if (event.target.name === 'selected') {
+    channelSelected[event.target.checked ? 'add' : 'delete'](event.target.value);
+    refreshChannels(form);
+  } else if (event.target.name === 'query' || event.target.name?.startsWith('filter-')) {
+    readChannelFilter(form);
+    refreshChannels(form);
+  }
+  return true;
+}
+function channelAction(action, form) {
+  const scope = channelScope();
+  if (action === 'channel-select-visible') for (const id of scope.visibleIds) channelSelected.add(id);
+  else if (action === 'channel-clear') channelSelected.clear();
+  else if (action === 'channel-clear-hidden') channelSelected = new Set(scope.applyIds);
+  else if (action === 'channel-filter-reset') {
+    channelFilter = channelFilterDefaults();
+    form.closest('#channel-settings').innerHTML = channels();
+    return;
+  }
+  refreshChannels(form);
+}
+// What the confirmation shows: the changes, how many channels they reach and how many hidden selections are left out.
+function channelConfirmation(scope, fields) {
+  const names = {reception:['受信状態', {auto:'自動',available:'受信可',unavailable:'受信不可',unknown:'未確認'}],
+    subscription:['契約状態', {subscribed:'契約あり',unsubscribed:'契約なし',unknown:'未確認'}],
+    viewing:['実視聴確認', {confirmed:'確認済み',failed:'視聴不可',unknown:'未確認'}]};
+  const changes = Object.entries(names).filter(([key]) => fields[key]).map(([key, [label, values]]) => `${label}を「${values[fields[key]]}」`);
+  if (typeof fields.included === 'boolean') changes.push(`録画対象を「${fields.included ? '有効' : '無効'}」`);
+  return `表示中の選択${scope.applying}局に、${changes.join('、')}に変更します。` +
+    (scope.hidden ? `\nフィルターで隠れている選択${scope.hidden}局は変更されません。` : '') + '\nよろしいですか？';
 }
 
 const notificationFields = {
@@ -246,11 +372,42 @@ const notificationFields = {
 };
 
 function securitySettings() {
-  return panel('パスワード変更', authInfo.password_change_available ? `<form data-form="password" class="manage-form">
+  const on = authInfo.login_enabled !== false, mode = authInfo.mode || 'password', users = authInfo.users || [];
+  const who = authInfo.current_user;
+  const loginPanel = on ? panel('ログイン', `<p>ログインは有効です。${who ? `ログイン中のユーザー: <strong>${escape(who)}</strong>` : ''}</p>
+    <form data-form="login-off" class="manage-form"><p>オフにすると、この管理画面のURLにアクセスできる人は誰でも、ログインなしで録画の設定や操作ができます。必要なときは、ここからオンに戻せます。</p>
+    <label>現在のパスワード（確認用）<input name="current_password" type="password" required maxlength="512" autocomplete="current-password"></label>
+    <button type="submit">ログインをオフにする</button></form>`, 'tone-sky', '🔐')
+    : panel('ログイン', `<p><strong>ログインはオフです。</strong>この管理画面のURLにアクセスできる人は誰でも操作できます。</p>
+    <form data-form="login-on" class="manage-form"><p>オンに戻すと、${users.length ? 'ユーザーのIDとパスワード' : '共通のパスワード'}でのログインが必要になります。</p>
+    <button type="submit">ログインをオンに戻す</button></form>`, 'tone-sky', '🔓');
+  const confirmField = on ? `<label>あなたの現在のパスワード（確認用）<input id="user-confirm" name="confirm_password" type="password" maxlength="512" autocomplete="current-password"></label>
+    <p class="sub">ユーザーの登録・削除・パスワード再設定の前に、このパスワードを確認します。</p>` : '';
+  const intro = mode === 'password'
+    ? '<p>現在は共通のパスワードでログインしています。最初のユーザーを登録すると、IDとパスワードでのログインに切り替わり、共通のパスワードではログインできなくなります（登録した本人のログインは続き、他のログインは終了します）。</p>'
+    : mode === 'users' ? '<p>登録したユーザーのIDとパスワードでログインします。ユーザーは全員、同じ管理権限を持ちます。</p>'
+    : `<p>ログインがオフのため、確認用のパスワードなしで登録・削除できます。${users.length ? '' : '最初のユーザーを登録すると、ログインをオンにしたときにIDとパスワードが必要になります。'}</p>`;
+  const list = users.map(user => `<div class="manage-row user-row"><div class="row-body"><strong>${escape(user.login)}</strong>${user.current ? '（ログイン中）' : ''}
+      <small>登録 ${escape(when(user.created_at * 1000))}</small>
+      <details class="row-detail"><summary>パスワードを再設定</summary><form data-form="user-password" class="manage-form"><input type="hidden" name="login" value="${escape(user.login)}">
+      <label>新パスワード（16文字以上）<input name="new_password" type="password" required minlength="16" maxlength="512" autocomplete="new-password"></label>
+      <button type="submit">再設定する</button></form></details></div>
+      ${user.current && on ? '' : `<form data-form="user-delete" class="manage-form"><input type="hidden" name="login" value="${escape(user.login)}"><button type="submit">削除</button></form>`}</div>`).join('');
+  const userPanel = panel('ユーザー管理', intro + confirmField + (list ? `<div class="manage-list">${list}</div>` : '<p>登録済みのユーザーはいません。</p>') +
+    `<form data-form="user-add" class="manage-form"><div class="manage-fields">
+    <label>ユーザーID（英数字と . _ - で3〜32文字）<input name="login" required minlength="3" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{2,31}" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+    <label>パスワード（16文字以上）<input name="password" type="password" required minlength="16" maxlength="512" autocomplete="new-password"></label></div>
+    <button type="submit">ユーザーを登録</button></form>`, 'tone-sky', '👥');
+  const passwordPanel = panel('パスワード変更', authInfo.password_change_available ? `<form data-form="password" class="manage-form">
+    ${who ? `<p>ユーザー「${escape(who)}」のパスワードを変更します。</p>` : ''}
     <label>現在のパスワード<input name="current_password" type="password" required maxlength="512" autocomplete="current-password"></label>
     <label>新パスワード（16文字以上）<input name="new_password" type="password" required minlength="16" maxlength="512" autocomplete="new-password"></label>
-    <p>変更後、このセッション以外はログアウトします。</p><button type="submit">パスワードを変更</button></form>` : '<p>画面からの変更にはADMIN_PASSWORD_FILEでの起動と、保存先ディレクトリの書き込み権限が必要です。</p>') +
-    panel('ログイン中のセッション', authInfo.sessions.map(row => `<form data-form="revoke-session" class="manage-form"><input type="hidden" name="id" value="${escape(row.id)}"><p>${row.current ? 'このセッション' : '他のセッション'} · ログイン ${escape(when(row.created_at * 1000))} · 有効期限 ${escape(when(row.expires_at * 1000))}</p><button type="submit">${row.current ? 'このセッションをログアウト' : '失効させる'}</button></form>`).join(''));
+    <p>変更後、このセッション以外はログアウトします。</p><button type="submit">パスワードを変更</button></form>` : mode === 'users'
+      ? '<p>認証設定ファイルを読み込めないため、変更できません。</p>'
+      : '<p>画面からの変更にはADMIN_PASSWORD_FILEでの起動と、保存先ディレクトリの書き込み権限が必要です。</p>');
+  const sessionPanel = panel('ログイン中のセッション', (authInfo.sessions || []).map(row => `<form data-form="revoke-session" class="manage-form"><input type="hidden" name="id" value="${escape(row.id)}"><p>${row.current ? 'このセッション' : '他のセッション'}${row.user ? ` · ${escape(row.user)}` : ''} · ログイン ${escape(when(row.created_at * 1000))} · 有効期限 ${escape(when(row.expires_at * 1000))}</p><button type="submit">${row.current ? 'このセッションをログアウト' : '失効させる'}</button></form>`).join(''));
+  // The password and the sessions only exist while the login is on.
+  return loginPanel + userPanel + (on ? passwordPanel + sessionPanel : '');
 }
 
 function settings() {
@@ -365,6 +522,7 @@ async function send(operation, fields = {}, question = '') {
     if (result?.status === 'running') notify('受け付けました。処理中です…', false, true);
     await load();
     if (result?.status !== 'running') notify(doneText[operation] || '反映しました。');
+    return true;
   } finally {
     restore();
     inFlight = false;
@@ -387,7 +545,9 @@ logout.addEventListener('click', async () => {
   try { await api('logout', {}); notify('ログアウトしました。'); loginForm(); }
   catch (error) { notify(error.message,true); }
 });
+content.addEventListener('change', channelEvent);
 content.addEventListener('input', event => {
+  if (channelEvent(event)) return;
   if (event.target.name !== 'query') return;
   const query = event.target.value.toLocaleLowerCase();
   const root = event.target.form || event.target.closest('[data-search-root]');
@@ -405,10 +565,12 @@ content.addEventListener('click', async event => {
   if (!action) return;
   if (action === 'to-channels') {
     channelFocus = event.target.dataset.channel || null;
+    channelFilter = channelFilterDefaults();
     tab = 'settings'; render();
     content.querySelector('#channel-settings')?.scrollIntoView({block:'start'});
     return;
   }
+  if (action.startsWith('channel-')) { channelAction(action, event.target.closest('form')); return; }
   activeControl = event.target.closest('button');
   try {
     if (action === 'to-library') { tab = 'library'; render(); return; }
@@ -430,12 +592,43 @@ content.addEventListener('submit', async event => {
   const values = new FormData(form);
   const get = name => values.get(name)?.toString().trim();
   const chosen = () => values.getAll('selected').map(Number);
+  // Account changes re-check the signed-in administrator's own password, typed once in the user panel.
+  const confirmation = () => { const typed = content.querySelector('#user-confirm')?.value; return typed ? {current_password:typed} : {}; };
   activeControl = event.submitter || form.querySelector('button[type=submit]');
   try {
     switch (form.dataset.form) {
       case 'login': {
-        csrf = (await api('login',{password:values.get('password')})).csrf;
+        const result = await api('login', {password:values.get('password'), ...(values.get('login') ? {login:get('login')} : {})});
+        csrf = result.csrf;
         notify('ログインしました。');
+        return await load();
+      }
+      case 'login-off': {
+        if (!window.confirm('ログインをオフにすると、このURLにアクセスできる人は誰でも管理操作ができます。オフにしますか？')) return;
+        await api('login-enabled', {enabled:false, current_password:values.get('current_password')});
+        return await resume('ログインをオフにしました。この画面は誰でも操作できます。');
+      }
+      case 'login-on': {
+        await api('login-enabled', {enabled:true});
+        return await resume('ログインをオンに戻しました。');
+      }
+      case 'user-add': {
+        const first = authInfo.mode === 'password';
+        if (first && !window.confirm('最初のユーザーを登録すると、共通のパスワードではログインできなくなります。登録したIDとパスワードを控えましたか？')) return;
+        await api('users', {login:get('login'), password:values.get('password'), ...confirmation()});
+        form.reset();
+        notify(first ? 'ユーザーを登録しました。以後はIDとパスワードでログインします。' : 'ユーザーを登録しました。');
+        return await load();
+      }
+      case 'user-delete': {
+        if (!window.confirm(`ユーザー「${get('login')}」を削除しますか？ このユーザーのログインは終了します。`)) return;
+        await api('users/delete', {login:get('login'), ...confirmation()});
+        notify('ユーザーを削除しました。');
+        return await load();
+      }
+      case 'user-password': {
+        await api('users/password', {login:get('login'), new_password:values.get('new_password'), ...confirmation()});
+        notify(`ユーザー「${get('login')}」のパスワードを再設定し、そのユーザーのセッションを失効しました。`);
         return await load();
       }
       case 'password': {
@@ -474,10 +667,19 @@ content.addEventListener('submit', async event => {
       }
       case 'attribute': return await send('attribute',{kind:get('kind'),title:get('title'),interest:get('interest')});
       case 'channels': {
-        const fields = {ids:chosen()};
+        // Only channels that are both selected and shown are changed; the count is confirmed first.
+        const scope = channelScope();
+        const fields = {ids:scope.applyIds.map(Number)};
         for (const key of ['reception','subscription','viewing']) if (get(key)) fields[key] = get(key);
         if (get('included')) fields.included = bool(get('included'));
-        return await send('channels',fields);
+        if (!scope.applying) { notify('適用するチャンネルを、表示中の一覧から選択してください。', true); return; }
+        if (Object.keys(fields).length === 1) { notify('変更する項目（録画対象・受信状態・契約状態・実視聴確認）を選んでください。', true); return; }
+        if (await send('channels', fields, channelConfirmation(scope, fields))) {
+          channelSelected.clear();
+          render();
+          notify(`${scope.applying}局にチャンネル設定を適用しました。`);
+        }
+        return;
       }
       case 'settings': {
         const fields = {};
@@ -492,6 +694,7 @@ content.addEventListener('submit', async event => {
   finally { activeControl = null; }
 });
 api('session').then(session => {
+  authMode = session.mode || authMode;
   if (!session.authenticated) return loginForm();
   csrf = session.csrf;
   return load();

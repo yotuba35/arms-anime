@@ -68,3 +68,24 @@
 .manage-row.unselectable { border-inline-start:4px solid var(--muted, #888); background:var(--soft); }
 .manage-row.selectable { border-inline-start:4px solid var(--accent, #26775b); }
 .selection-reason { font-weight:600; }
+
+/* UX Phase I: channel filters, bulk selection and the login-off notice. */
+.auth-banner{margin:0 0 12px;padding:10px 12px;border:1px solid var(--bad);border-radius:8px;background:var(--soft);color:var(--bad);font-weight:700;overflow-wrap:anywhere}
+.channel-types{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;border:0;min-width:0}
+.channel-types legend{padding:0;margin-bottom:6px;font-weight:700}
+.channel-chip{display:inline-flex!important;align-items:center;gap:6px;min-height:40px;padding:4px 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel);cursor:pointer}
+.channel-chip input{width:18px;height:18px;margin:0}
+.channel-chip:has(input:checked){background:var(--tint);border-color:var(--accent);color:var(--accent);font-weight:700}
+.channel-bulk{align-items:stretch}
+.channel-summary{margin:0;font-weight:700;overflow-wrap:anywhere}
+.channel-warning{margin:0;padding:8px 10px;border-inline-start:4px solid var(--bad);background:var(--soft);overflow-wrap:anywhere}
+.channel-warning button{margin-top:6px;border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:7px 12px}
+.channel-empty{margin:0;padding:12px 4px;color:var(--muted)}
+.user-row{align-items:center;flex-wrap:wrap}
+.user-row>.manage-form{margin:0}
+@media(max-width:760px),(pointer:coarse){
+  .channel-chip{min-height:44px}
+  .channel-warning button{min-height:44px}
+  .user-row>.manage-form button{min-height:44px}
+}
+@media(max-width:550px){.channel-bulk>button{flex:1 1 100%}}
