@@ -39,7 +39,7 @@ This list reflects what is in `main`.
 
 **Administrator authentication**
 
-- Administrator login (enabled by default). In Settings you can turn login on or off, register and delete user IDs, reset their passwords, change the password, and list or revoke signed-in sessions. See the Japanese-language notes for [UX Phase F](docs/ux-phase-f.md) and [UX Phase I](docs/ux-phase-i.md).
+- Administrator login (enabled by default). In Settings you can turn login on or off, register and delete user IDs, reset their passwords, change the password, and list or revoke signed-in sessions. Changing the password from Settings works only with registered users or when the shared password is supplied through `ARMS_ADMIN_PASSWORD_FILE`. It is unavailable when the shared password comes from the `ARMS_ADMIN_PASSWORD` environment variable, as in the default `compose.manage.yaml`. Changing the shared password also requires write access to the directory that holds that file (a single-file bind mount or a read-only secret cannot be replaced); registered users require write access to the data directory. See the Japanese-language notes for [UX Phase F](docs/ux-phase-f.md) and [UX Phase I](docs/ux-phase-i.md).
 
 ## Screens
 
