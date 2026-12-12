@@ -4,7 +4,7 @@
 
 **Less scheduling. More anime.**
 
-**You can try the new v0.2.3 management UI in a separate test installation.** Try the fictional demo or start in Dry Run.
+**The version defined in the code is v0.3.2** (`arms/config.py`, `pyproject.toml`). `main` also contains the UX phases A–I (home dashboard, duplicate work merging, channel filters, login settings and more) that came after the latest release tag, `v0.3.2`. Try the fictional demo or start in Dry Run.
 
 ## About ARMs
 
@@ -16,13 +16,39 @@ Bug reports, feature suggestions, and pull requests are welcome.
 
 Anime Recording & Media System is a self-hosted recording manager for EPGStation and Mirakurun. It compares listings with your recording history and shows missing episodes, alternative broadcasts, and why a recording was marked as a duplicate.
 
-## Available in this alpha
+## What is implemented
+
+This list reflects what is in `main`.
+
+**Decision and booking foundation**
 
 - EPG ingestion, episode identification, channel access policies, duplicate detection, and tuner conflict checks
 - Optional Syoboi Calendar matching with an EPG-only fallback
-- Read-only recording views and an authenticated five-screen management UI with light and dark themes
-- Dry Run, explicitly approved Trial scheduling, and recording reconciliation. Booking writes are limited to EPGStation 2.10.0. Standard Compose runs Dry Run with Auto disabled.
+- Dry Run (preview), explicitly approved Trial scheduling, and recording reconciliation. Booking writes are limited to EPGStation 2.10.0. Standard Compose runs Dry Run with Auto disabled.
 - Optional read-only NFS inventory and compatible QNAP queue observation
+
+**Screens and operations**
+
+- A read-only viewer (Dashboard, Library, Recordings, Review and deduplication, Trial, System: six screens) and a management UI (Home, Works, Recordings, Review, Settings: five tabs). Light and dark themes.
+- The management Home is a dashboard: today's and tomorrow's recordings, items to review, recording results, storage, transcoding, recording server, and channel reception. Information that cannot be fetched is shown as unconfirmed, not guessed.
+- A result view for "Recording preview": what would be booked and what is held back, with reasons. Nothing is written to EPGStation.
+- Per-work and per-series recording policies, with bulk changes (confirmation and an operation history)
+- Duplicate work candidates, merging, and undoing a merge (Works tab). Candidates are never merged automatically.
+- Channel settings in the Settings tab: filters by type, subscription, reception, and enabled state, plus bulk selection of the visible channels
+- Optional Discord integration (the bot is a separate service; see below)
+
+**Administrator authentication**
+
+- Administrator login (enabled by default). In Settings you can turn login on or off, register and delete user IDs, reset their passwords, change the password, and list or revoke signed-in sessions. See the Japanese-language notes for [UX Phase F](docs/ux-phase-f.md) and [UX Phase I](docs/ux-phase-i.md).
+
+## Screens
+
+| Screen | Entry | Contents |
+| --- | --- | --- |
+| Viewer | `/` | Dashboard / Library / Recordings / Review and deduplication / Trial / System (read-only) |
+| Management UI | `/manage` | Home / Works / Recordings / Review / Settings (with the management Compose stack) |
+
+The Settings tab includes channel settings, login, user management, password change, signed-in sessions, Discord and storage notifications, and engine settings.
 
 ## Try the fictional demo
 
@@ -31,7 +57,7 @@ docker build -t arms:0.3.2 .
 docker run --rm -p 127.0.0.1:8212:8080 arms:0.3.2 demo --host 0.0.0.0
 ```
 
-Open [http://127.0.0.1:8212](http://127.0.0.1:8212). The Japanese UI uses a temporary fictional database and needs no upstream services.
+Open [http://127.0.0.1:8212](http://127.0.0.1:8212). The Japanese UI uses a temporary fictional database and needs no upstream services. The image tag `0.3.2` is a local build name chosen to match the version defined in the code.
 
 ![ARMs desktop dashboard with fictional data](branding/demo-light.png)
 
@@ -84,7 +110,7 @@ docker compose run --rm --no-deps \
 
 ## Manage recordings in the browser
 
-The management UI runs alongside the recording engine and requires an administrator password. The default Compose setup is still read-only. To run management in a separate Compose project, configure the EPG endpoints and put an `ARMS_ADMIN_PASSWORD` of at least 16 characters in your private local configuration.
+The management UI runs alongside the recording engine. The default Compose setup is still read-only. To run management in a separate Compose project, configure the EPG endpoints and put an `ARMS_ADMIN_PASSWORD` of at least 16 characters in your private local configuration.
 
 ```sh
 docker compose -f compose.manage.yaml up --build -d
@@ -94,11 +120,40 @@ Open the [management UI](http://127.0.0.1:8212/manage) to configure channel and 
 
 Recording and transcoding have separate statuses. A verified TS or transcoded file protects the episode from duplicate recording. A failed or canceled encode alone does not trigger a new recording.
 
+### Login and users
+
+- Login is enabled by default and uses the shared password (`ARMS_ADMIN_PASSWORD` or `ARMS_ADMIN_PASSWORD_FILE`).
+- Registering a user ID and password under Settings → User management switches sign-in to ID plus password. Up to 20 users; every user is an administrator (role separation such as viewer or operator is not implemented). Passwords are 16–512 characters and only an scrypt hash is stored.
+- Settings → Login can turn login off entirely. While it is off, anyone who can reach the management URL can operate it, so use it only on a trusted network. Host, Origin, and CSRF checks remain and a warning banner is shown. Booking still requires the host-side settings.
+- Signed-in sessions can be listed and revoked individually. Sessions are held in memory and all expire on restart.
+- Users and the login setting are stored in `admin-auth.json` in the data directory. For migration, recovery, and rollback, see [UX Phase I](docs/ux-phase-i.md) (Japanese).
+
 ## Everyday recording management and Discord
 
 Home, Works, Recordings, Review, and Settings cover the recording preview, collection status, and work or series policies. Explicit work policies take precedence. Automatic preferences inherit applicable series, genre, and audience settings. Every candidate still has to satisfy access, subscription, storage, tuner, and deduplication checks.
 
-Discord is optional. You can configure premiere, recording, transcoding, storage, incident, and recovery notifications separately. Successful recordings and transcodes appear in the daily report when enabled. Immediate success notifications are off by default. Failures and alerts are sent after the next notification check. The daily report starts disabled and supports a local time and time zone. See the [Discord setup guide](docs/discord.md#english) for premieres, recording lists, health, alerts, and daily reports. The [v0.3.0 migration guide](docs/v0.3.0-migration.md#english) covers the database upgrade and rollback.
+### Merging duplicate works
+
+Works with the same or similar names appear as "duplicate candidates" at the top of the Works tab. They are never merged automatically. Only a pair with the same name, from `epg:*` to `syoboi:*`, is recommended. Sequels and separate cours can also appear as candidates, so every other pair requires a confirmation dialog. A merge can be undone from the history in the same place. Recording and booking records are neither moved nor deleted; they are aggregated at display time. See [duplicate merging](docs/duplicate-merge-phase-d.md) (Japanese).
+
+### Discord (optional)
+
+Discord integration does not start by default. The bot is a separate service that needs `compose.manage.discord.yaml` and its own token and settings. Notification types are configured separately under Settings → Discord and storage notifications.
+
+| Notification | Default |
+| --- | --- |
+| Premieres | On |
+| Recording and transcoding success (immediate) | Off (collected in the daily report when it is enabled) |
+| Recording and transcoding failures, storage, incidents and recovery | On |
+| Daily report | Off (also needs host permission) |
+| Morning recording schedule | Off (needs host permission) |
+| Recording slot conflict question | Off |
+
+Failure, storage, incident, and recovery notices are sent on the next notification check after the state is detected. See the [Discord setup guide](docs/discord.md#english) and the [morning schedule and conflict questions](docs/discord-phase-c2.md) (Japanese). The [v0.3.0 migration guide](docs/v0.3.0-migration.md#english) covers the database upgrade and rollback.
+
+### Development notes by phase
+
+These notes are written in Japanese: [E](docs/ux-phase-e.md) · [F](docs/ux-phase-f.md) · [G](docs/ux-phase-g.md) · [H](docs/ux-phase-h.md) · [I](docs/ux-phase-i.md)
 
 ## Ideas for the future
 
