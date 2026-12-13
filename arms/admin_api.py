@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -20,6 +21,7 @@ from .admin_engine import Command, Conflict, Engine, Input, audit
 from .config import setting
 from .policy import load
 from .program_content import details as program_details
+from .recorded_library import OutcomeUnknown
 from .service import data_dir
 from .sources import SourceError
 from .store import connect
@@ -61,6 +63,12 @@ class UserPassword(UserRef):
 
 class LoginSwitch(Confirmed):
     enabled: bool
+
+
+class RecordedDelete(Input):
+    token: str = Field(min_length=1, max_length=64)
+    recorded_id: int = Field(gt=0)
+    confirm: Literal[True]
 
 
 class SessionRevoke(Input):
@@ -500,6 +508,31 @@ def work_content(request: Request, work: str = Query(min_length=1, max_length=30
         target = aliases.get(work, work)
         works = [target, *(key for key, canonical in aliases.items() if canonical == target)]
         return response(program_details(db, works, offset))
+
+
+@router.get("/recorded")
+def recorded(request: Request):
+    engine, _, _ = context(request)
+    return response(engine.recordings())
+
+
+@router.post("/recorded/delete")
+def delete_recorded_item(request: Request, payload: RecordedDelete):
+    engine, _, _ = context(request)
+
+    def failed(status, message, outcome):
+        # `outcome` is the only thing the screen may use to say "not deleted": "unchanged" means nothing was removed.
+        return JSONResponse({"detail": message, "outcome": outcome}, status_code=status, headers={"Cache-Control": "no-store"})
+
+    try:
+        engine.delete_recording(payload.token, payload.recorded_id)
+    except Conflict as exc:
+        return failed(409, str(exc), "unchanged")
+    except OutcomeUnknown as exc:
+        return failed(502, str(exc), "unknown")
+    except SourceError as exc:
+        return failed(422, str(exc), "unchanged")
+    return response({"ok": True, **engine.recordings()})
 
 
 @router.post("/command")

@@ -84,6 +84,7 @@ docker compose exec scanner arms report
 | `ARMS_DATA` | CLIのデータディレクトリ。ホストでの既定は `data` |
 | `ARMS_STATION_IDS` | 局名照合を補うJSON辞書。EPGStationチャンネルID → しょぼいカレンダーChID |
 | `ARMS_RECORDING_ROOT` | EPGStationの保存先名。CLIの既定は `recorded` |
+| `ARMS_EPG_PUBLIC_URL` | 録画ライブラリの再生リンク用に、ブラウザから開けるEPGStationのURL。未設定なら `ARMS_EPG_URL` から導出 |
 
 ストレージ連携には、実際のNFSマウントを `ARMS_STORAGE_PATH`、エクスポート名を `ARMS_NAS_EXPORT` に設定し、`docker compose -f compose.yaml -f compose.storage.yaml up --build -d` を実行します。容量下限は `ARMS_MIN_FREE_GIB` で調整できます。互換QNAPキューは `ARMS_QNAP_ENABLED=1` で参照します。変換を利用する際は `ARMS_ENCODE_PROFILE` にEPGStation側の定義名を設定します。元TSは保持します。
 

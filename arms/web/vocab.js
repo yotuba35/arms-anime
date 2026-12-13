@@ -60,7 +60,7 @@ const reasonLabels = {
   multiple_matching_reservations:'一致する予約が複数ある', reservation_id_changed_with_same_marker:'同じ印の予約IDが変わった',
   reservation_missing_before_broadcast:'放送前に予約が見つからない', stop_observed_before_post:'予約停止中のため送信しなかった',
   operator_requested_future_cancellation:'予約の取消を依頼', operator_cancelled_future_reservation:'予約を取り消した',
-  operator_marked_deleted:'意図的削除として記録', operator_requested_recollection:'再収集を指定',
+  operator_marked_deleted:'意図的削除として記録', operator_deleted_recording:'録画ライブラリから削除', epgstation_record_already_absent:'EPGStation側に録画がないため削除済みとして記録', operator_requested_recollection:'再収集を指定',
   // Operator / policy reasons
   broadcast_type_excluded:'放送波が対象外', operator_scope_excluded:'録画範囲の設定により対象外',
   episode_number_review:'話数の確認待ち', older_work_excluded:'旧作のため対象外', rerun_excluded:'再放送のため対象外',
@@ -102,6 +102,7 @@ const auditNames = {
   attribute:'嗜好設定を変更', episode:'話ごとの録画対象を変更', work:'作品設定を変更', correct:'識別情報を修正',
   split:'作品を分離', merge:'作品を統合', unmerge:'作品の統合を取り消し', login:'ログイン', logout:'ログアウト', login_on:'ログインを有効化', login_off:'ログインを無効化',
   user_add:'ユーザーを登録', user_delete:'ユーザーを削除', user_password:'ユーザーのパスワードを変更', sync:'最新情報に更新', 'dry-run':'録画予定のプレビュー',
+  recorded_delete:'録画を削除',
 };
 const auditText = action => auditNames[action] || `その他の操作（${action ?? '不明'}）`;
 

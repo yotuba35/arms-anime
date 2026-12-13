@@ -352,7 +352,7 @@ def build_view(view, report, attempts, approval, transitions, broadcasts, record
         uncertain = [r | {"link": epg_link(base, r["program_id"])} for r in broadcasts
                      if r.get("unresolved_reason") or (r.get("identity", {}).get("confidence") == "low" and r["decision"] != "started_or_past")]
         return {"duplicates": filtered, "unidentified": uncertain,
-                "failed": [from_attempt(r, base) for r in attempts if r["state"] in FAILED],
+                "failed": [from_attempt(r, base) for r in attempts if r["state"] in FAILED and axes(r)[0] != "deleted"],
                 "channels": [r for r in channels if r.get("reception") == "unknown"]}
     if view == "system":
         return meta | {"channels": channels, "warnings": report.get("warnings", []), "calendar": report.get("calendar", {}),

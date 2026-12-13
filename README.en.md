@@ -84,6 +84,7 @@ Use API base URLs that resolve from the containers. Join both ARMs services to t
 | `ARMS_DATA` | CLI data directory, defaults to `data` on the host |
 | `ARMS_STATION_IDS` | Optional JSON object mapping EPGStation channel IDs to Syoboi ChIDs |
 | `ARMS_RECORDING_ROOT` | EPGStation recording destination name, CLI default `recorded` |
+| `ARMS_EPG_PUBLIC_URL` | Browser-reachable EPGStation URL for recording-library playback links; derived from `ARMS_EPG_URL` if unset |
 
 For optional NFS inventory, set `ARMS_STORAGE_PATH`, `ARMS_NAS_EXPORT`, and optionally `ARMS_MIN_FREE_GIB`, then start with `docker compose -f compose.yaml -f compose.storage.yaml up --build -d`. Set `ARMS_QNAP_ENABLED=1` for a compatible queue. Set `ARMS_ENCODE_PROFILE` to the name of a configured EPGStation encode profile to use it. ARMs retains the original TS.
 

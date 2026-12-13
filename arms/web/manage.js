@@ -14,7 +14,7 @@ theme.addEventListener('click', () => {
   document.documentElement.dataset.theme = next;
   localStorage.setItem('arm-theme', next);
 });
-const tabNames = {monitor:'ホーム',library:'作品',recordings:'録画',review:'確認',settings:'設定'};
+const tabNames = {monitor:'ホーム',library:'作品',recordings:'録画',archive:'録画ライブラリ',review:'確認',settings:'設定'};
 const preferenceNames = policyNames;
 let authInfo = {sessions:[]}, authMode = 'password', csrf = '', state = null, tab = 'monitor', poll = null, channelFocus = null;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
@@ -51,6 +51,7 @@ async function api(path, payload) {
     if (response.status === 401 && path !== 'login') await showLogin();
     const error = new Error(typeof data.detail === 'string' ? data.detail : '入力内容を確認してください。');
     error.status = response.status;
+    error.outcome = data.outcome;
     throw error;
   }
   return data;
@@ -121,6 +122,7 @@ function render() {
   title.textContent = tabNames[tab];
   content.dataset.screen = tab;
   if (tab === 'library') return workLibrary.mount();
+  if (tab === 'archive') return recordedLibrary.mount();
   content.innerHTML = ({monitor, recordings, review, settings})[tab]();
   // Arriving from a "set up this channel" link keeps the channel list filtered, even if a background reload redraws the tab.
   const query = tab === 'settings' && channelFocus ? content.querySelector('#channel-settings input[name=query]') : null;

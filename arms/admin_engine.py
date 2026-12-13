@@ -23,6 +23,7 @@ from .policy import episode_key, load
 from .merge import project_rows, effective_policy, duplicate_candidates
 from .preferences import load_catalog
 from .program_content import summaries as program_summaries
+from .recorded_library import OutcomeUnknown, delete_recorded, library as recorded_library
 from .service import DEFAULT_EPG, DEFAULT_MIRAKURUN, scan_engine, scan_lock
 from .sources import Epg, JST, SourceError
 from .store import channel_policies, connect, encode
@@ -416,6 +417,43 @@ class Engine:
                 return cancel_future(db, Epg(client, setting("EPG_URL", DEFAULT_EPG)), Runtime(self.root), reserve_id)
         finally:
             OVERRIDES.reset(context)
+
+    def recordings(self):
+        """Read-only recording library for the management UI (Phase J)."""
+        with connect(self.path, readonly=True) as db:
+            db.execute("BEGIN")
+            revision, policy = load(db)
+            records = project_rows(entries(db), policy, load_catalog(db))
+        context = OVERRIDES.set(policy["settings"])
+        try:
+            return recorded_library(records, setting("ADMIN_ALLOW_BOOKING") == "1") | {"revision": revision}
+        finally:
+            OVERRIDES.reset(context)
+
+    def delete_recording(self, token, recorded_id):
+        """Delete one ARMs-owned recording via EPGStation. The host gate is checked before anything else."""
+        require(setting("ADMIN_ALLOW_BOOKING") == "1", "ホストで録画の削除が無効です（検証環境では実行できません）")
+        try:
+            with scan_lock(self.root), connect(self.path) as db:
+                _, policy = load(db)
+                context = OVERRIDES.set(policy["settings"])
+                detail = {"recorded_id": recorded_id, "token": token}
+                try:
+                    with self.http() as client:
+                        entry = delete_recorded(db, Epg(client, setting("EPG_URL", DEFAULT_EPG)), token, recorded_id, utc_ms())
+                except SourceError as exc:
+                    with db:
+                        audit(db, "recorded_delete", detail | {"status": "unknown" if isinstance(exc, OutcomeUnknown) else "rejected",
+                                                              "error": str(exc)[:200]})
+                    raise
+                finally:
+                    OVERRIDES.reset(context)
+                with db:
+                    audit(db, "recorded_delete", detail | {"name": entry.get("name")})
+        except SourceError as exc:
+            if "already running" in str(exc):
+                raise Conflict("同期または予約処理が実行中です。終わってからもう一度お試しください") from None
+            raise
 
     @staticmethod
     def http():
