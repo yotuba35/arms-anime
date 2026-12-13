@@ -21,6 +21,7 @@ from .admin_engine import Command, Conflict, Engine, Input, audit
 from .config import setting
 from .policy import load
 from .program_content import details as program_details
+from .recorded_library import OutcomeUnknown
 from .service import data_dir
 from .sources import SourceError
 from .store import connect
@@ -518,12 +519,19 @@ def recorded(request: Request):
 @router.post("/recorded/delete")
 def delete_recorded_item(request: Request, payload: RecordedDelete):
     engine, _, _ = context(request)
+
+    def failed(status, message, outcome):
+        # `outcome` is the only thing the screen may use to say "not deleted": "unchanged" means nothing was removed.
+        return JSONResponse({"detail": message, "outcome": outcome}, status_code=status, headers={"Cache-Control": "no-store"})
+
     try:
         engine.delete_recording(payload.token, payload.recorded_id)
     except Conflict as exc:
-        raise HTTPException(409, str(exc)) from None
+        return failed(409, str(exc), "unchanged")
+    except OutcomeUnknown as exc:
+        return failed(502, str(exc), "unknown")
     except SourceError as exc:
-        raise HTTPException(422, str(exc)) from None
+        return failed(422, str(exc), "unchanged")
     return response({"ok": True, **engine.recordings()})
 
 

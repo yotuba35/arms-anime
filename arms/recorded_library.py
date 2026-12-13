@@ -3,6 +3,8 @@
 This module never decides what to record. Reads come from the ARMs ledger; the only write to EPGStation is
 `DELETE /api/recorded/{id}` (EPGStation 2.10.0: 200 `{"code":200}`), and only after every gate below has passed.
 """
+import sqlite3
+
 from .booking import WriteError, BookingAPI, entries, save
 from .config import recording_root, setting
 from .identity import key
@@ -101,6 +103,10 @@ def library(records, allowed):
             "public_url": base}
 
 
+class OutcomeUnknown(SourceError):
+    """EPGStation may or may not have deleted the recording. Callers must not claim either."""
+
+
 def is_absent(error):
     return str(error).endswith("HTTP 404")
 
@@ -140,9 +146,12 @@ def delete_recorded(db, epg, token, recorded_id, now):
                 epg.read(f"recorded/{recorded_id}", isHalfWidth="false")
             except SourceError as probe:
                 if not is_absent(probe):
-                    raise SourceError(f"削除結果を確認できませんでした（{exc}）。EPGStationで状態を確認してください") from None
+                    raise OutcomeUnknown(f"削除要求は {exc} で終わり、その後の再確認もできませんでした") from None
             else:
                 raise SourceError(f"EPGStationが削除を受け付けませんでした（{exc}）。状態は変わっていません") from None
-    save(db, entry, now, "review", "operator_deleted_recording" if record is not None else "epgstation_record_already_absent",
-         recording_state="deleted", deleted_at=now)
+    try:
+        save(db, entry, now, "review", "operator_deleted_recording" if record is not None else "epgstation_record_already_absent",
+             recording_state="deleted", deleted_at=now)
+    except sqlite3.Error:
+        raise OutcomeUnknown("EPGStationでは削除済みですが、ARMsの履歴を更新できませんでした") from None
     return entry

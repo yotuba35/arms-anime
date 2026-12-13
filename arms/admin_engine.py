@@ -23,7 +23,7 @@ from .policy import episode_key, load
 from .merge import project_rows, effective_policy, duplicate_candidates
 from .preferences import load_catalog
 from .program_content import summaries as program_summaries
-from .recorded_library import delete_recorded, library as recorded_library
+from .recorded_library import OutcomeUnknown, delete_recorded, library as recorded_library
 from .service import DEFAULT_EPG, DEFAULT_MIRAKURUN, scan_engine, scan_lock
 from .sources import Epg, JST, SourceError
 from .store import channel_policies, connect, encode
@@ -443,7 +443,8 @@ class Engine:
                         entry = delete_recorded(db, Epg(client, setting("EPG_URL", DEFAULT_EPG)), token, recorded_id, utc_ms())
                 except SourceError as exc:
                     with db:
-                        audit(db, "recorded_delete", detail | {"status": "rejected", "error": str(exc)[:200]})
+                        audit(db, "recorded_delete", detail | {"status": "unknown" if isinstance(exc, OutcomeUnknown) else "rejected",
+                                                              "error": str(exc)[:200]})
                     raise
                 finally:
                     OVERRIDES.reset(context)

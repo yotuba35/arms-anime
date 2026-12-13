@@ -296,6 +296,7 @@ def test_failed_delete_leaves_the_ledger_unchanged_and_says_so(tmp_path, monkeyp
         async def check(client, headers):
             reply = await client.post("/admin/recorded/delete", json={"token": "a" * 8, "recorded_id": 5, "confirm": True}, headers=headers)
             assert reply.status_code == 422 and "状態は変わっていません" in reply.json()["detail"]
+            assert reply.json()["outcome"] == "unchanged"
             listing = (await client.get("/admin/recorded", headers=headers)).json()
             assert listing["rows"][0]["status"] == "complete" and listing["rows"][0]["link"]
         run(check)
@@ -303,7 +304,7 @@ def test_failed_delete_leaves_the_ledger_unchanged_and_says_so(tmp_path, monkeyp
         assert audit_rows(engine)[-1][1]["status"] == "rejected"
 
 
-def test_unreadable_epgstation_after_a_failed_delete_is_not_called_deleted(tmp_path, monkeypatch):
+def test_lost_reply_and_failed_recheck_is_reported_as_unknown_not_as_undeleted(tmp_path, monkeypatch):
     with environment(tmp_path, monkeypatch) as engine:
         seed(engine, entry("a" * 8))
         before = ledger(engine, "a" * 8)
@@ -313,9 +314,51 @@ def test_unreadable_epgstation_after_a_failed_delete_is_not_called_deleted(tmp_p
 
         async def check(client, headers):
             reply = await client.post("/admin/recorded/delete", json={"token": "a" * 8, "recorded_id": 5, "confirm": True}, headers=headers)
-            assert reply.status_code == 422 and "確認できませんでした" in reply.json()["detail"]
+            body = reply.json()
+            assert reply.status_code == 502 and body["outcome"] == "unknown"
+            assert "再確認もできませんでした" in body["detail"]
+            # The server must not claim either result: the recording may already be gone.
+            assert "削除されていません" not in body["detail"] and "状態は変わっていません" not in body["detail"]
         run(check)
-        assert ledger(engine, "a" * 8) == before
+        assert ledger(engine, "a" * 8) == before  # ARMs does not record a delete it cannot prove
+        assert audit_rows(engine)[-1][1]["status"] == "unknown"
+
+
+def test_a_delete_that_fails_but_leaves_the_record_readable_is_provably_unchanged(tmp_path, monkeypatch):
+    with environment(tmp_path, monkeypatch) as engine:
+        seed(engine, entry("a" * 8))
+
+        def drop(request):
+            raise httpx.ReadTimeout("reply lost", request=request)
+
+        reads = iter([httpx.Response(200, json=record()), httpx.Response(200, json=record())])
+        fake_epg(monkeypatch, {("GET", "/api/version"): VERSION, ("GET", "/api/recorded/5"): lambda request: next(reads),
+                               ("DELETE", "/api/recorded/5"): drop})
+
+        async def check(client, headers):
+            reply = await client.post("/admin/recorded/delete", json={"token": "a" * 8, "recorded_id": 5, "confirm": True}, headers=headers)
+            assert reply.status_code == 422 and reply.json()["outcome"] == "unchanged"
+        run(check)
+        assert ledger(engine, "a" * 8)["recording_state"] == "success"
+
+
+def test_ledger_write_failure_after_a_real_delete_is_unknown_to_the_screen(tmp_path, monkeypatch):
+    import arms.recorded_library as library
+    with environment(tmp_path, monkeypatch) as engine:
+        seed(engine, entry("a" * 8))
+        fake_epg(monkeypatch, {("GET", "/api/version"): VERSION, ("GET", "/api/recorded/5"): httpx.Response(200, json=record()),
+                               ("DELETE", "/api/recorded/5"): httpx.Response(200, json={"code": 200})})
+
+        def broken(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(library, "save", broken)
+
+        async def check(client, headers):
+            reply = await client.post("/admin/recorded/delete", json={"token": "a" * 8, "recorded_id": 5, "confirm": True}, headers=headers)
+            assert reply.status_code == 502 and reply.json()["outcome"] == "unknown"
+            assert "EPGStationでは削除済み" in reply.json()["detail"]
+        run(check)
 
 
 def test_a_delete_whose_reply_was_lost_is_recorded_once_the_record_is_confirmed_gone(tmp_path, monkeypatch):
@@ -353,7 +396,7 @@ def test_delete_waits_for_a_running_scan(tmp_path, monkeypatch):
         async def check(client, headers):
             with scan_lock(tmp_path):
                 reply = await client.post("/admin/recorded/delete", json={"token": "a" * 8, "recorded_id": 5, "confirm": True}, headers=headers)
-            assert reply.status_code == 409
+            assert reply.status_code == 409 and reply.json()["outcome"] == "unchanged"
         run(check)
         assert seen == [] and ledger(engine, "a" * 8)["recording_state"] == "success"
 
@@ -367,7 +410,7 @@ def test_management_page_serves_the_library_tab_and_its_assets(tmp_path, monkeyp
             assert 'data-tab="archive"' in page and "manage-recorded.js" in page and "manage-recorded.css" in page
             script = (await client.get("/ui/assets/manage-recorded.js")).text
             assert 'target="_blank" rel="noopener noreferrer"' in script  # opens EPGStation in a new tab
-            assert "confirm:true" in script and "data-rec-confirm" in script  # delete goes through the confirmation dialog
+            assert "confirm: true" in script and "data-rec-confirm" in script  # delete goes through the confirmation dialog
             assert "data-rec-guard" in script  # the host guard is explained on screen
             style = (await client.get("/ui/assets/manage-recorded.css")).text
             assert "style=" not in script and "max-width:550px" in style

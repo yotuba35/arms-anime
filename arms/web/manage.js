@@ -51,6 +51,7 @@ async function api(path, payload) {
     if (response.status === 401 && path !== 'login') await showLogin();
     const error = new Error(typeof data.detail === 'string' ? data.detail : '入力内容を確認してください。');
     error.status = response.status;
+    error.outcome = data.outcome;
     throw error;
   }
   return data;

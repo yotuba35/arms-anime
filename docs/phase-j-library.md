@@ -34,12 +34,20 @@ EPGStationの `DELETE /api/recorded/{id}` 経由です。ARMsがファイルを�
   3. 録画IDが未確認、録画中・変換中、削除済みの行は不可。
   4. EPGStation 2.10.0 のみ対応。削除前に `GET /api/recorded/{id}` で番組ID・チャンネル・番組名が履歴と一致し、録画中・変換中でないことを確認します。
   5. 同期・予約処理の実行中は 409（スキャンロック）。
+- 削除中の画面操作: 実行中は「キャンセル」「削除する」と全行の削除ボタンを無効にし、Escで閉じることも、別の録画の確認画面を開くこともできません（確認画面に表示した録画と送信先が食い違わないため）。確認ボタンは表示中のダイアログの世代番号を持ち、古い画面からの送信は無視します。非同期の応答は、送信した画面（タブ移動で世代が変わる）とダイアログに一致するときだけ画面へ反映します。
 - 失敗時は履歴を変えません。`DELETE` が失敗した場合は `GET` で再確認し、EPGStation側に録画が残っていれば「状態は変わっていません」、確認もできなければ「確認できませんでした」と表示します。EPGStation側に録画が無いことを確認できたときだけ削除済みにします（EPGStationに最初から無い場合は `DELETE` を送らずに記録）。
+
+### 「削除されていません」と言い切る条件
+
+サーバーは失敗応答に `outcome` を付けます。
+- `unchanged`（422/409）: 要求を送る前に拒否した、または `DELETE` 失敗後の `GET` で録画が残っていると確認できた。画面は「録画は削除されていません」と表示し、再試行できます。
+- `unknown`（502）: `DELETE` の応答が失われ、再確認も失敗した／EPGStation では削除できたが ARMs の履歴を更新できなかった。画面は「実際には削除されている可能性があります」と表示し、EPGStationの録画詳細へのリンクで確認を案内します。盲目的な再削除はできず、閉じると一覧を読み直します。履歴は変更せず、操作履歴に `status: unknown` を残します。
+- 通信断・5xx など `outcome` の無い失敗は画面側で結果不明として扱います（4xx で `outcome` が無いものは、処理前の拒否として未削除扱い）。
 
 ## API（管理画面と同じオリジン・要ログイン）
 
 - `GET /admin/recorded` — 一覧、件数、`can_delete`、`public_url`、`link_source`（`public`/`derived`）。
-- `POST /admin/recorded/delete` — `{token, recorded_id, confirm: true}`。成功時は最新の一覧を返します。
+- `POST /admin/recorded/delete` — `{token, recorded_id, confirm: true}`。成功時は最新の一覧を返します。失敗時は `{detail, outcome}`（`unchanged`/`unknown`）。
 
 ## 設定
 
@@ -51,3 +59,8 @@ EPGStationの `DELETE /api/recorded/{id}` 経由です。ARMsがファイルを�
 ## 表示のみの変更
 
 - 「確認」タブ（読み取り専用UIの失敗一覧）から削除済みの行を除外。
+
+## テスト
+
+- Python: `tests/test_phase_j_library.py`。
+- 画面操作の回帰: `tests/js/recorded_library.test.js`（Node 18+ の `node --test`）。実際の `manage-recorded.js` と `vocab.js` を読み込み、応答を手動で解放できるフェイクAPIで、実行中のキャンセル／別録画の表示、古いダイアログからの確認、タブ移動後の遅延応答、応答喪失などを検証します。`tests/test_phase_j_ui.py` が Node のある環境でこれを呼び出します（Node が無い環境ではスキップ）。
