@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -61,6 +62,12 @@ class UserPassword(UserRef):
 
 class LoginSwitch(Confirmed):
     enabled: bool
+
+
+class RecordedDelete(Input):
+    token: str = Field(min_length=1, max_length=64)
+    recorded_id: int = Field(gt=0)
+    confirm: Literal[True]
 
 
 class SessionRevoke(Input):
@@ -500,6 +507,24 @@ def work_content(request: Request, work: str = Query(min_length=1, max_length=30
         target = aliases.get(work, work)
         works = [target, *(key for key, canonical in aliases.items() if canonical == target)]
         return response(program_details(db, works, offset))
+
+
+@router.get("/recorded")
+def recorded(request: Request):
+    engine, _, _ = context(request)
+    return response(engine.recordings())
+
+
+@router.post("/recorded/delete")
+def delete_recorded_item(request: Request, payload: RecordedDelete):
+    engine, _, _ = context(request)
+    try:
+        engine.delete_recording(payload.token, payload.recorded_id)
+    except Conflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except SourceError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return response({"ok": True, **engine.recordings()})
 
 
 @router.post("/command")
