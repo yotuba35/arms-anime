@@ -173,6 +173,8 @@ test('a lost reply is shown as an unknown outcome, never as "not deleted"', asyn
     assert.match(html, /data-rec-error="unknown"/);
     assert.match(html, /削除されている可能性があります/);
     assert.match(html, /EPGStationで録画が残っているか確認/);
+    assert.match(html, /ARMsの履歴への反映も確認できません/);
+    assert.doesNotMatch(html, /履歴はまだ変更していません/);  // the server may have deleted and updated the ledger before the reply was lost
     assert.doesNotMatch(html, /削除されていません/);
     assert.doesNotMatch(h.notes.at(-1).text, /削除されていません/);
     assert.match(html, /data-rec-check href="https:\/\/tv\.example\.test\/#\/recorded\/detail\/5" target="_blank" rel="noopener noreferrer"/);
@@ -217,4 +219,29 @@ test('error classification: only a server-proven or pre-handler rejection claims
   assert.equal(describe(failure('x', {status: 502, outcome: 'unknown'})).kind, 'unknown');
   assert.equal(describe(failure('x', {status: 500})).kind, 'unknown');
   assert.equal(describe(new TypeError('network')).kind, 'unknown');
+});
+
+test('a reply lost after the server already deleted and updated the ledger: nothing claims the history is unchanged, and the refresh shows the truth', async () => {
+  const h = harness();
+  await h.controller.mount();
+  h.controller.open('A');
+  const sending = h.controller.confirm(h.controller.state.pending.id);
+  // The server finished (EPGStation delete + ledger update), but the answer never reached the browser.
+  harness.listing = payload(row('A', 5, {status: 'deleted', recording_state: 'deleted', link: null, delete_block: 'already_deleted', deleted_at: '2026-12-13T10:00:00+09:00'}), row('B', 6));
+  h.waiting[0].reject(new TypeError('Failed to fetch'));
+  await sending;
+  const html = shown(h);
+  assert.match(html, /data-rec-error="unknown"/);
+  assert.match(html, /ARMsの履歴への反映も確認できません/);
+  assert.match(html, /閉じて一覧を更新/);
+  assert.doesNotMatch(html, /履歴はまだ変更していません|削除されていません/);
+  assert.doesNotMatch(h.notes.at(-1).text, /履歴はまだ変更していません|削除されていません/);
+  // Closing re-reads the library; the row now shows what really happened and cannot be deleted a second time.
+  h.controller.cancel();
+  await new Promise(resolve => setImmediate(resolve));
+  const reloaded = h.controller.state.data.rows.find(item => item.token === 'A');
+  assert.equal(reloaded.status, 'deleted');
+  assert.equal(h.controller.open('A'), false);
+  assert.equal(deletes(h).length, 1);
+  harness.listing = payload(row('A', 5), row('B', 6));
 });

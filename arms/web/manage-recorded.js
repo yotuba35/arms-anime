@@ -32,7 +32,7 @@ const recordedLibrary = (() => {
     const status = error?.status;
     const unchanged = error?.outcome === 'unchanged' || (!error?.outcome && status >= 400 && status < 500);
     if (unchanged) return {kind:'unchanged', text:`${detail}（録画は削除されていません）`};
-    return {kind:'unknown', text:`削除の結果を確認できませんでした。実際には削除されている可能性があります。EPGStationで録画が残っているか確認してください。ARMsの履歴はまだ変更していません。（${detail}）`};
+    return {kind:'unknown', text:`削除の結果を確認できませんでした。実際には削除されている可能性があります。EPGStationで録画が残っているか確認してください。ARMsの履歴への反映も確認できません。「閉じて一覧を更新」で最新の状態を読み込んでください。（${detail}）`};
   }
 
   function createController(deps) {

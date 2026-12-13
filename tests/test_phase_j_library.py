@@ -375,6 +375,23 @@ def test_a_delete_whose_reply_was_lost_is_recorded_once_the_record_is_confirmed_
         assert ledger(engine, "a" * 8)["recording_state"] == "deleted"
 
 
+def test_after_a_successful_delete_the_ledger_is_updated_even_if_the_browser_never_sees_the_reply(tmp_path, monkeypatch):
+    # The browser reports a lost reply as "result unknown"; a refresh must then show the truth, and a retry must be refused.
+    with environment(tmp_path, monkeypatch) as engine:
+        seed(engine, entry("a" * 8))
+        seen = fake_epg(monkeypatch, {("GET", "/api/version"): VERSION, ("GET", "/api/recorded/5"): httpx.Response(200, json=record()),
+                                      ("DELETE", "/api/recorded/5"): httpx.Response(200, json={"code": 200})})
+        engine.delete_recording("a" * 8, 5)  # the reply of this call is the one that would be lost
+
+        async def check(client, headers):
+            listing = (await client.get("/admin/recorded", headers=headers)).json()
+            assert listing["rows"][0]["status"] == "deleted" and listing["rows"][0]["delete_block"] == "already_deleted"
+            retry = await client.post("/admin/recorded/delete", json={"token": "a" * 8, "recorded_id": 5, "confirm": True}, headers=headers)
+            assert retry.status_code == 422 and retry.json()["outcome"] == "unchanged" and "削除済み" in retry.json()["detail"]
+        run(check)
+        assert seen.count(("DELETE", "/api/recorded/5")) == 1
+
+
 def test_record_already_absent_in_epgstation_is_marked_deleted_without_a_delete_call(tmp_path, monkeypatch):
     with environment(tmp_path, monkeypatch) as engine:
         seed(engine, entry("a" * 8))
