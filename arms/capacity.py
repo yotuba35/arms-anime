@@ -78,14 +78,15 @@ def discard_superseded(db):
 def evaluate(db, reading, settings, now):
     """Queue at most one notice; return its id or None. The caller owns the transaction.
 
-    Each level is sent at most once per 24 hours, a higher level is sent immediately, and falling below the
-    warning threshold forgets what was sent. A failed read changes nothing.
+    While usage stays at a level it is sent at most once per 24 hours, and a rise to a higher level is sent
+    immediately: falling below a level's threshold forgets that it was sent. A failed read changes nothing.
     """
     level = level_of(reading, settings)
     if level == "unknown":
         return None
+    above = LEVELS if level == "ok" else LEVELS[LEVELS.index(level) + 1:]
+    db.executemany("DELETE FROM notification_signals WHERE id=?", [(f"capacity:{name}",) for name in above])
     if level == "ok":
-        db.execute("DELETE FROM notification_signals WHERE id IN (?,?)", tuple(f"capacity:{name}" for name in LEVELS))
         _discard_pending(db)
         return None
     if not settings.get(TOGGLE, NOTIFICATION_DEFAULTS[TOGGLE]):

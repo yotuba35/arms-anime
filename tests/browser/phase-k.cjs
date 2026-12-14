@@ -88,7 +88,7 @@ assert(/録画ストレージ使用率アラート<select name="DISCORD_NOTIFY_C
 assert(/使用率の警告％<input name="CAPACITY_WARNING_PERCENT" type="number" value="80" min="1" max="99" step="1" required>/.test(form));
 assert(/使用率の危険％<input name="CAPACITY_DANGER_PERCENT" type="number" value="90" min="1" max="99" step="1" required>/.test(form));
 assert(form.includes('NASの容量注意（空き率・％）') && form.includes('NASの容量警告（空き率・％）') && form.includes('使った割合'));
-assert(form.includes('24時間に1回') && form.includes('すぐに通知') && form.includes('下回るとリセット'));
+assert(form.includes('24時間に1回') && form.includes('再び上がった場合もすぐに通知') && form.includes('下回るとリセット'));
 assert(!/\sstyle=/.test(settingsPage));
 
 // Submit what the rendered form holds and look at the payload.

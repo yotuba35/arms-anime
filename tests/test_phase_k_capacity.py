@@ -238,13 +238,32 @@ def test_danger_to_warning_is_suppressed_until_the_window_ends(db):
     assert not step(db, 850, REPEAT_SECONDS - 1)
     assert step(db, 850, REPEAT_SECONDS)
     assert notices(db) == [("danger", "obsolete"), ("warning", "pending")]
-    # Danger was last announced a day ago, so returning to it is immediate.
     assert step(db, 950, REPEAT_SECONDS + 1)
 
 
-def test_returning_to_danger_within_24_hours_is_not_repeated(db):
+@pytest.mark.parametrize("lower", [800, 850, 899])
+def test_rising_to_danger_again_within_24_hours_is_sent_at_once(db, lower):
     assert step(db, 950, 0)
+    assert not step(db, lower, HOUR)
+    assert [row[0] for row in signals(db)] == ["capacity:warning"]
+    assert step(db, 950, 2 * HOUR)
+    assert notices(db) == [("danger", "obsolete"), ("danger", "pending")]
+    # The 24 hour window then runs from the latest notice.
+    assert not step(db, 950, 2 * HOUR + REPEAT_SECONDS - 1)
+    assert step(db, 950, 2 * HOUR + REPEAT_SECONDS)
+
+
+def test_a_delivered_danger_is_followed_by_another_after_95_85_95(db):
+    assert step(db, 950, 0)
+    db.execute("UPDATE notification_outbox SET state='sent'")
     assert not step(db, 850, HOUR)
+    assert step(db, 950, 2 * HOUR)
+    assert notices(db) == [("danger", "sent"), ("danger", "pending")]
+
+
+def test_a_failed_read_does_not_count_as_a_drop(db):
+    assert step(db, 950, 0)
+    assert evaluate(db, {"ok": False, "reason": "fetch_failed"}, {}, NOW + HOUR) is None
     assert not step(db, 950, 2 * HOUR)
 
 
@@ -268,10 +287,11 @@ def test_reset_leaves_delivered_notices_and_other_kinds_alone(db):
     assert db.execute("SELECT value FROM notification_signals WHERE id='storage'").fetchone() == ("warning",)
 
 
-def test_flapping_between_warning_and_danger_sends_each_level_once(db):
+def test_flapping_between_warning_and_danger_sends_every_rise_but_not_the_drops(db):
     sent = [step(db, permille, at * 600) for at, permille in enumerate([850, 950, 850, 950, 899, 900, 850])]
-    assert sent == [True, True, False, False, False, False, False]
-    assert notices(db) == [("warning", "obsolete"), ("danger", "pending")]
+    assert sent == [True, True, False, True, False, True, False]
+    assert notices(db) == [("warning", "obsolete"), ("danger", "obsolete"), ("danger", "obsolete"),
+                           ("danger", "pending")]
 
 
 def test_flapping_around_the_warning_threshold_notifies_after_every_reset(db):
@@ -295,6 +315,12 @@ def test_reset_still_happens_while_disabled(db):
     assert step(db, 850, 0)
     assert not step(db, 100, 1, {"DISCORD_NOTIFY_CAPACITY": False})
     assert signals(db) == [] and notices(db) == [("warning", "obsolete")]
+
+
+def test_a_drop_while_disabled_still_rearms_danger(db):
+    assert step(db, 950, 0)
+    assert not step(db, 850, HOUR, {"DISCORD_NOTIFY_CAPACITY": False})
+    assert step(db, 950, 2 * HOUR)
 
 
 def test_toggle_revokes_only_pending_capacity_notices(db):
@@ -480,6 +506,13 @@ def test_scan_reads_storages_with_get_only_and_queues_one_notice(scanner):
     assert scanner.outbox() == [("warning", "pending")]
     scanner.scan(REPEAT_SECONDS)
     assert scanner.outbox() == [("warning", "obsolete"), ("warning", "pending")]
+
+
+def test_scans_at_95_85_95_percent_queue_a_second_danger_notice(scanner):
+    for at, permille in enumerate([950, 850, 950]):
+        scanner.recorder.storages = serving(disk(permille))
+        scanner.scan(at * HOUR)
+    assert scanner.outbox() == [("danger", "obsolete"), ("danger", "pending")]
 
 
 @pytest.mark.parametrize("failure", ["http", "timeout", "invalid-json", "missing"])

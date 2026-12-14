@@ -440,7 +440,7 @@ function settings() {
      <div class="manage-fields">
      ${input('CAPACITY_WARNING_PERCENT','使用率の警告％',s.CAPACITY_WARNING_PERCENT,'number','min="1" max="99" step="1" required')}
      ${input('CAPACITY_DANGER_PERCENT','使用率の危険％',s.CAPACITY_DANGER_PERCENT,'number','min="1" max="99" step="1" required')}</div>
-     <p class="sub">危険％は警告％より大きくしてください。同じレベルの通知は24時間に1回までです。より高いレベル（警告から危険）になったときはすぐに通知し、使用率が警告％を下回るとリセットします。</p>
+     <p class="sub">危険％は警告％より大きくしてください。同じレベルが続く間の通知は24時間に1回までです。より高いレベル（警告から危険）に上がったときは、下がって再び上がった場合もすぐに通知します。使用率が警告％を下回るとリセットします。</p>
      <button type="submit">通知設定を保存</button></form>`) +
     '<div id="channel-settings">' + channels() + '</div>' + version + '<details class="card"><summary>詳細設定と操作履歴</summary>' + panel('録画エンジンの設定', `<form data-form="settings" class="manage-form">
      <div class="manage-fields">${input('EPG_URL','EPGStation',s.EPG_URL,'url')}${input('MIRAKURUN_URL','Mirakurun',s.MIRAKURUN_URL,'url')}
