@@ -13,6 +13,7 @@ from pydantic import Field
 from .admin_api import response
 from .admin_engine import Command, Engine, Input, audit, config_view
 from .booking import entries, update_entry
+from .capacity import discard_superseded
 from .config import OVERRIDES, setting
 from .discord_routes import configured_routes
 from .discord_vocab import policy_text
@@ -576,6 +577,7 @@ def next_item(request: Request, cmd: Destination):
             materialize_morning(db, morning_due, items, status, now, settings, setting("WEB_URL"))
         refresh_conflicts(db, run, report, policy, settings, status, now)
         discard_disabled_notices(db, settings)
+        discard_superseded(db)
         item = lease(db, now)
         if item:
             destination = db.execute("SELECT guild,channel FROM notification_destinations WHERE id=?",

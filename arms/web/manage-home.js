@@ -235,10 +235,13 @@ const homeDashboard = (() => {
   }
 
   const storageLevels = {ok:['余裕あり', 'ok'], caution:['注意', 'warn'], warning:['警告', 'warn'], danger:['危険', 'bad'], unknown:['未確認', '']};
+  // The NAS card: free space of the storage ARMs itself mounts. EPGStation's recording storage is a separate card.
+  const nasTitle = 'NASストレージ';
+  const nasSource = '<p class="sub">ARMsがマウントしている保存先（NAS）の空き容量です。</p>';
   function storagePanel(state) {
     const health = state.storage_health || {};
     if (!(health.capacity > 0) || !valid(health.free)) {
-      return card('tone-sky', '💾', 'ストレージ', '<p>容量を確認できません。</p><p class="sub">保存先（NAS）が未設定、または監視結果がありません。</p>');
+      return card('tone-sky', '💾', nasTitle, '<p>容量を確認できません。</p><p class="sub">保存先（NAS）が未設定、または監視結果がありません。</p>');
     }
     const cap = health.capacity, free = Math.min(cap, Math.max(0, health.free));
     const freePct = free / cap * 100;
@@ -251,11 +254,47 @@ const homeDashboard = (() => {
     const markerBar = `<svg class="seg-bar has-floor" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="容量の内訳：使用済み、予約・変換の見込み、空き。安全停止の下限は${esc(gib(health.floor, 1))}">
       <rect class="seg-none" x="0" y="0" width="100" height="10"/>${(() => { let x = 0; return bar.filter(i => i.n > 0 && i.tone !== 'none').map(i => { const w = i.n / cap * 100; const r = `<rect class="seg-${i.tone}" x="${x.toFixed(2)}" y="0" width="${w.toFixed(2)}" height="10"/>`; x += w; return r; }).join(''); })()}
       ${floorPct == null ? '' : `<line class="floor-line" x1="${floorPct.toFixed(2)}" y1="-1" x2="${floorPct.toFixed(2)}" y2="11"/>`}</svg>`;
-    return card('tone-sky', '💾', 'ストレージ', `
+    return card('tone-sky', '💾', nasTitle, `${nasSource}
       <div class="storage-main">${ring}<div class="storage-facts"><p>${pill(levelText, levelTone)}</p><p><b>${esc(gib(free, 1))}</b> 空き</p><p class="sub">総容量 ${esc(gib(cap, 1))}</p></div></div>
       ${markerBar}
       <ul class="legend"><li><i class="dot seg-${tone}" aria-hidden="true"></i>使用済み</li><li><i class="dot seg-info" aria-hidden="true"></i>予約・変換の見込み</li><li><i class="dot floor-dot" aria-hidden="true"></i>安全停止の下限</li></ul>
       <p class="sub">自動録画の停止下限 ${esc(gib(health.floor, 1))} · 見込みの空き ${esc(gib(health.projected_free, 1))} · 安全停止まで ${health.forecast_days == null ? '予測不能' : `${esc(health.forecast_days)}日`}</p>`);
+  }
+
+  // EPGStation's recording storage (state.capacity). Unlike the NAS card this is a usage rate, not a free rate.
+  const capacityReasons = {
+    not_checked:'まだ確認していません。「最新情報に更新」を押すと確認します。',
+    fetch_failed:'EPGStationから容量の情報を取得できませんでした。EPGStationが起動しているか、接続先の設定を確認してください。',
+    invalid_response:'EPGStationの応答が想定と異なるため、使用率を計算できません。EPGStationのバージョンと録画先の状態を確認してください。',
+    storage_not_found:'EPGStationのストレージ一覧に、ARMsの録画先が見つかりません。EPGStationの録画先の名前を確認してください。',
+  };
+  function capacityPanel(state) {
+    const capacity = state.capacity || {ok:false, reason:'not_checked'};
+    const readable = capacity.ok === true && valid(capacity.used_percent) && valid(capacity.free_bytes) && capacity.total_bytes > 0;
+    const [levelText, levelTone] = storageLevels[readable ? capacity.level : 'unknown'] || storageLevels.unknown;
+    const limits = valid(capacity.warning_percent) && valid(capacity.danger_percent);
+    const at = parse(capacity.observed_at);
+    const alert = typeof capacity.notify === 'boolean' ? `<div class="fun-chips">${pill(`Discordアラート ${capacity.notify ? 'オン' : 'オフ'}`, capacity.notify ? 'ok' : '')}</div>` : '';
+    const meta = `${limits ? `<p class="sub">使用率の閾値：警告 ${esc(capacity.warning_percent)}% · 危険 ${esc(capacity.danger_percent)}%</p>` : ''}
+      <p class="sub">${readable && capacity.name ? `録画先「${esc(capacity.name)}」 · ` : ''}確認 ${valid(at) ? stamp(at) : '未確認'}</p>${alert}`;
+    const panel = body => card('tone-mint', '🗄️', '録画ストレージ（EPGStation）', `<p class="sub">EPGStationが録画を書き込むストレージの使用率です。</p>${body}`);
+    if (!readable) {
+      const reason = capacity.ok === true ? 'invalid_response' : capacity.reason;
+      return panel(`<p>${pill(levelText, 'warn')} 使用率を確認できません。</p>
+        <p class="pv-warn">${Object.hasOwn(capacityReasons, reason) ? capacityReasons[reason] : '原因を確認できません。'}</p>
+        <p class="sub">確認できない間は、新しい使用率アラートを作りません。</p>${meta}`);
+    }
+    const used = Math.min(100, Math.max(0, capacity.used_percent));
+    const usedText = `${used === 100 ? 100 : used.toFixed(1)}%`;
+    const tone = levelTone || 'mute';
+    const marks = limits ? [capacity.warning_percent, capacity.danger_percent].map(value =>
+      `<line class="floor-line" x1="${Number(value).toFixed(2)}" y1="-1" x2="${Number(value).toFixed(2)}" y2="11"/>`).join('') : '';
+    const barLabel = `使用率${usedText}${limits ? `。警告の閾値${capacity.warning_percent}%、危険の閾値${capacity.danger_percent}%` : ''}`;
+    return panel(`
+      <div class="storage-main">${donut([{n:used, tone}], usedText, '使用', `録画ストレージ：使用率${usedText}、${levelText}`)}<div class="storage-facts"><p>${pill(levelText, levelTone)}</p><p><b>${esc(gib(capacity.free_bytes, 1))}</b> 空き</p><p class="sub">総容量 ${esc(gib(capacity.total_bytes, 1))}</p></div></div>
+      <svg class="seg-bar has-floor" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="${esc(barLabel)}"><rect class="seg-none" x="0" y="0" width="100" height="10"/><rect class="seg-${tone}" x="0" y="0" width="${used.toFixed(2)}" height="10"/>${marks}</svg>
+      <ul class="legend"><li><i class="dot seg-${tone}" aria-hidden="true"></i>使用済み</li><li><i class="dot seg-none" aria-hidden="true"></i>空き</li>${limits ? '<li><i class="dot floor-dot" aria-hidden="true"></i>警告・危険の閾値</li>' : ''}</ul>
+      ${meta}`);
   }
 
   const tunerNames = {GR:'地デジ', BS:'BS', CS:'CS'};
@@ -308,6 +347,6 @@ const homeDashboard = (() => {
       <div class="manage-actions"><button type="button" data-action="to-channels">チャンネル設定を開く</button></div>`);
   }
 
-  return {hero, kpis, schedulePanel, previewPanel, previewModel, resultsPanel, encodingPanel, storagePanel, serverPanel, channelsPanel,
+  return {hero, kpis, schedulePanel, previewPanel, previewModel, resultsPanel, encodingPanel, capacityPanel, storagePanel, serverPanel, channelsPanel,
     schedule, reviewCount, candidateCount, accessCount, card, dayKey, minutesText, recentResults};
 })();

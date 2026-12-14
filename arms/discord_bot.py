@@ -236,6 +236,12 @@ def notification(item):
                    + "\n".join(lines) + "\n**翌日の録画予定**\n" + "\n".join(tomorrow))
         if kind == "test_daily":
             message = "【テスト・架空データ】\n" + message
+    elif kind == "capacity":
+        name = {"warning": "警告", "danger": "危険"}[data["value"]]
+        message = (f'**録画ストレージの使用率：{name}**\n'
+                   f'使用率 {data["used_percent"]:.1f}% · 空き {gb(data["free_bytes"])} / 総容量 {gb(data["total_bytes"])}\n'
+                   f'閾値 警告{data["warning_percent"]}% · 危険{data["danger_percent"]}%（超過: {name}{data[data["value"] + "_percent"]}%）\n'
+                   f'{date_text(data["at"] * 1000)} 時点 · 不要な録画の整理を検討してください')
     elif kind == "morning":
         message = fit(*morning_text(data))
     elif kind == "conflict":
