@@ -37,6 +37,7 @@ NOTIFICATION_DEFAULTS = {
     "DISCORD_NOTIFY_SUCCESS": False,
     "DISCORD_NOTIFY_FAILURE": True,
     "DISCORD_NOTIFY_STORAGE": True,
+    "DISCORD_NOTIFY_CAPACITY": True,
     "DISCORD_NOTIFY_INCIDENT": True,
     "DISCORD_NOTIFY_RECOVERY": True,
     # Opt-in. A conflict question is only sent after the operator enables it on the Web settings screen.
@@ -54,6 +55,8 @@ def notification_enabled(settings, kind, payload):
         field = "DISCORD_NOTIFY_PREMIERES"
     elif kind == "conflict":
         field = "DISCORD_NOTIFY_CONFLICT"
+    elif kind == "capacity":
+        field = "DISCORD_NOTIFY_CAPACITY"
     elif kind == "result":
         field = "DISCORD_NOTIFY_SUCCESS" if payload.get("value") == "success" else "DISCORD_NOTIFY_FAILURE"
     elif kind in {"storage", "incident"}:

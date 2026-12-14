@@ -40,7 +40,7 @@ const panel = (title, body, cls = 'tone-sky', icon = ({recordings:'🎬',review:
 const button = (title, action, disabled = false) => `<button type="button" data-action="${action}" ${disabled ? 'disabled' : ''}>${escape(title)}</button>`;
 const select = (name, label, options, current = '') => `<label>${label}<select name="${name}">${options.map(([v,t]) =>
   `<option value="${escape(v)}" ${v === current ? 'selected' : ''}>${escape(t)}</option>`).join('')}</select></label>`;
-const input = (name, title, value = '', type = 'text') => `<label>${title}<input name="${name}" type="${type}" value="${escape(value)}"></label>`;
+const input = (name, title, value = '', type = 'text', attrs = '') => `<label>${title}<input name="${name}" type="${type}" value="${escape(value)}"${attrs ? ` ${attrs}` : ''}></label>`;
 
 async function api(path, payload) {
   const response = await fetch('/admin/' + path, payload === undefined ? {cache:'no-store'} : {
@@ -181,7 +181,7 @@ function monitor() {
     panel('次の録画', `<p>${next ? escape([episodeName(next.name),next.channel,when(next.start_at)].filter(Boolean).join(' · ')) : '予定なし'}</p>
        <p class="sub">最終同期 ${escape(state.last_sync ? when(state.last_sync) : '未同期')}</p>`, 'tone-sun', '⏭️') +
     view.previewPanel(state, context) + view.schedulePanel(state, context) + view.resultsPanel(state) +
-    view.storagePanel(state) + view.encodingPanel(state) + view.serverPanel(state) + view.channelsPanel(state, context) +
+    view.capacityPanel(state) + view.storagePanel(state) + view.encodingPanel(state) + view.serverPanel(state) + view.channelsPanel(state, context) +
     autoSafety(state.auto_safety) +
     (job.status !== 'idle' ? panel('最新の処理', `<p>${escape(status(job.status))}</p>${job.error ? `<p>${escape(job.error)}</p>` : ''}`, 'tone-sky', '🧾') : '') + '</div>';
 }
@@ -368,6 +368,7 @@ const notificationFields = {
   DISCORD_NOTIFY_SUCCESS:'録画・変換成功の即時通知',
   DISCORD_NOTIFY_FAILURE:'録画・変換失敗の即時通知',
   DISCORD_NOTIFY_STORAGE:'容量の通知',
+  DISCORD_NOTIFY_CAPACITY:'録画ストレージ使用率アラート',
   DISCORD_NOTIFY_INCIDENT:'障害の通知',
   DISCORD_NOTIFY_RECOVERY:'復旧の通知',
   DISCORD_NOTIFY_CONFLICT:'録画枠の競合確認の通知',
@@ -432,8 +433,14 @@ function settings() {
      ${select('DISCORD_DAILY_ENABLED','毎日の録画レポート',[['true','有効'],['false','無効']],String(s.DISCORD_DAILY_ENABLED))}
      ${input('DISCORD_DAILY_TIME','日報の時刻',s.DISCORD_DAILY_TIME,'time')}
      ${input('DISCORD_TIMEZONE','タイムゾーン',s.DISCORD_TIMEZONE)}
-     ${input('STORAGE_CAUTION_PERCENT','容量注意（％）',s.STORAGE_CAUTION_PERCENT,'number')}
-     ${input('STORAGE_WARNING_PERCENT','容量警告（％）',s.STORAGE_WARNING_PERCENT,'number')}</div>
+     ${input('STORAGE_CAUTION_PERCENT','NASの容量注意（空き率・％）',s.STORAGE_CAUTION_PERCENT,'number')}
+     ${input('STORAGE_WARNING_PERCENT','NASの容量警告（空き率・％）',s.STORAGE_WARNING_PERCENT,'number')}</div>
+     <h3>録画ストレージの使用率アラート</h3>
+     <p class="sub">EPGStationの録画ストレージを「使用率」（使った割合）で判定します。上の「NASの容量注意・容量警告」は「空き率」（残りの割合）で、別の設定です。</p>
+     <div class="manage-fields">
+     ${input('CAPACITY_WARNING_PERCENT','使用率の警告％',s.CAPACITY_WARNING_PERCENT,'number','min="1" max="99" step="1" required')}
+     ${input('CAPACITY_DANGER_PERCENT','使用率の危険％',s.CAPACITY_DANGER_PERCENT,'number','min="1" max="99" step="1" required')}</div>
+     <p class="sub">危険％は警告％より大きくしてください。同じレベルが続く間の通知は24時間に1回までです。より高いレベル（警告から危険）に上がったときは、下がって再び上がった場合もすぐに通知します。使用率が警告％を下回るとリセットします。</p>
      <button type="submit">通知設定を保存</button></form>`) +
     '<div id="channel-settings">' + channels() + '</div>' + version + '<details class="card"><summary>詳細設定と操作履歴</summary>' + panel('録画エンジンの設定', `<form data-form="settings" class="manage-form">
      <div class="manage-fields">${input('EPG_URL','EPGStation',s.EPG_URL,'url')}${input('MIRAKURUN_URL','Mirakurun',s.MIRAKURUN_URL,'url')}
@@ -663,9 +670,9 @@ content.addEventListener('submit', async event => {
       case 'notice-settings': {
         const fields = {};
         for (const key of ['DISCORD_DAILY_TIME','DISCORD_MORNING_TIME','DISCORD_TIMEZONE']) fields[key] = get(key);
-        for (const key of ['STORAGE_CAUTION_PERCENT','STORAGE_WARNING_PERCENT']) fields[key] = Number(get(key));
+        for (const key of ['STORAGE_CAUTION_PERCENT','STORAGE_WARNING_PERCENT','CAPACITY_WARNING_PERCENT','CAPACITY_DANGER_PERCENT']) fields[key] = Number(get(key));
         for (const key of ['SEASON_REMINDER','DISCORD_DAILY_ENABLED','DISCORD_MORNING_ENABLED','DISCORD_MORNING_EMPTY',...Object.keys(notificationFields)]) fields[key] = bool(get(key));
-        return await send('settings',{settings:fields},'通知と空き容量の設定を保存しますか？');
+        return await send('settings',{settings:fields},'通知と容量の設定を保存しますか？');
       }
       case 'attribute': return await send('attribute',{kind:get('kind'),title:get('title'),interest:get('interest')});
       case 'channels': {

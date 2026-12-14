@@ -13,6 +13,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .booking import entries, update_entry
+from .capacity import THRESHOLDS as CAPACITY_THRESHOLDS, view as capacity_view
 from .config import OVERRIDES, VERSION, setting
 from .identity import canonical_number, is_frame_title, key, serialized_work_id
 from .notices import NOTIFICATION_DEFAULTS, season_rows, storage_status
@@ -38,7 +39,7 @@ FIELDS = {
     "DISCORD_MORNING_ENABLED": False, "DISCORD_MORNING_TIME": "07:00", "DISCORD_MORNING_EMPTY": False,
     "DISCORD_TIMEZONE": "Asia/Tokyo", "DISCORD_EXTERNAL_ALERTS": "",
     "SEASON_REMINDER": True, "STORAGE_WARNING_PERCENT": 20, "STORAGE_CAUTION_PERCENT": 30,
-    **NOTIFICATION_DEFAULTS,
+    **NOTIFICATION_DEFAULTS, **CAPACITY_THRESHOLDS,
     "NEW_ONLY": False, "CHANNEL_TYPES": ["GR", "BS", "CS"], "MODE": "dry-run", **SAFETY_DEFAULTS,
 }
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
@@ -71,6 +72,9 @@ class Settings(Input):
     DISCORD_NOTIFY_INCIDENT: bool | None = None
     DISCORD_NOTIFY_RECOVERY: bool | None = None
     DISCORD_NOTIFY_CONFLICT: bool | None = None
+    DISCORD_NOTIFY_CAPACITY: bool | None = None
+    CAPACITY_WARNING_PERCENT: Annotated[int, Field(ge=1, le=99)] | None = None
+    CAPACITY_DANGER_PERCENT: Annotated[int, Field(ge=1, le=99)] | None = None
     DISCORD_DAILY_ENABLED: bool | None = None
     DISCORD_DAILY_TIME: Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")] | None = None
     DISCORD_MORNING_ENABLED: bool | None = None
@@ -135,7 +139,7 @@ def rows_for(db, run):
 def config_view(policy):
     values = {}
     for name, default in FIELDS.items():
-        fallback = setting(name, default) if name not in {"MODE", "CHANNEL_TYPES", "STORAGE_WARNING_PERCENT", "STORAGE_CAUTION_PERCENT"} and not isinstance(default, bool) else default
+        fallback = setting(name, default) if name not in {"MODE", "CHANNEL_TYPES", "STORAGE_WARNING_PERCENT", "STORAGE_CAUTION_PERCENT", *CAPACITY_THRESHOLDS} and not isinstance(default, bool) else default
         values[name] = fallback if name == "DISCORD_EXTERNAL_ALERTS" else policy["settings"].get(name, fallback)
     return values
 
@@ -321,6 +325,7 @@ class Engine:
                 "next_recording": next_recording, "upcoming": upcoming_view(records, known, now),
                 "server": server, "preview": preview,
                 "season": season, "storage_health": health,
+                "capacity": capacity_view(reports.get("recording_storage"), settings),
                 "synced_revision": reports.get("policy_revision", 0), "settings": settings, "stopped": stopped,
                 "auto_safety": {"enabled": auto, "reason": reason, "limits": thresholds, "days": days,
                                 "monitor": monitor, "last_booking": reports.get("booking", {})},
@@ -512,6 +517,8 @@ class Engine:
             validate_settings(values)
             effective = config_view(policy) | values
             require(effective["STORAGE_CAUTION_PERCENT"] >= effective["STORAGE_WARNING_PERCENT"], "容量の注意・警告・安全停止の順序を確認してください")
+            require(effective["CAPACITY_WARNING_PERCENT"] < effective["CAPACITY_DANGER_PERCENT"],
+                    "使用率の危険は警告より大きい値にしてください")
             if "DISCORD_TIMEZONE" in values:
                 try:
                     ZoneInfo(values["DISCORD_TIMEZONE"])

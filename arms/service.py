@@ -1,6 +1,7 @@
 """Collect read-only inputs and publish a complete scan to ARMs's SQLite database."""
 import fcntl
 import json
+import time
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
@@ -10,6 +11,7 @@ import httpx
 
 from .config import OVERRIDES, VERSION, recording_root, setting
 from .booking import blocked, entries as booking_entries
+from .capacity import evaluate as evaluate_capacity, fetch as fetch_capacity
 from .channels import inventory as channel_inventory
 from .identity import CalendarMatcher, unresolved_reason
 from .inventory import link_recordings, scan_nas
@@ -114,6 +116,16 @@ def collect(db, client, no_calendar=False, runtime=None, policy=None):
         records[row["id"]] = row | {"isRecording": True}
     reserves = epg.pages("reserves", "reserves", type="all")
     warnings = []
+    capacity = None
+    if runtime:
+        # Evaluated before the rest of the scan so that a later failure cannot hold back a full-disk alert.
+        checked = int(time.time())
+        capacity = fetch_capacity(epg, recording_root(), checked)
+        if capacity["ok"]:
+            with db:
+                evaluate_capacity(db, capacity, (policy or {}).get("settings", {}), checked)
+        else:
+            warnings.append(f"EPGStation storages: {capacity['reason']}")
     try:
         tuners = [row["types"] for row in mirakurun.read("tuners")
                   if row.get("isAvailable") and not row.get("isFault")]
@@ -248,6 +260,7 @@ def collect(db, client, no_calendar=False, runtime=None, policy=None):
     }
     if runtime:
         report["program_content_coverage"] = content_coverage
+        report["recording_storage"] = capacity
         report["upcoming_reservations"] = [
             {"reserve_id": row["id"], "name": row.get("name"),
              "channel": channels.get(row["channelId"], {}).get("name"), "start": row["startAt"]}

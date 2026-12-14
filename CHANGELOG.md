@@ -2,6 +2,7 @@
 
 ## v0.3.2（開発中）
 
+- Phase K 容量監視アラート: EPGStationの録画ストレージ（`GET /api/storages`、読み取りのみ）の使用率を同期のたびに確認し、警告80%・危険90%（設定で変更可）以上でDiscordに通知します。ホームに使用率と空き容量を表示します。詳細は docs/phase-k-capacity.md。
 - Phase J 録画ライブラリ: 管理画面に「ライブラリ」タブを追加。ARMsが録画した番組の履歴（作品名・話数・放送日時・状態・容量・保存先）を検索・絞り込み付きで表示し、EPGStationの録画詳細（再生）へ新しいタブで移動できます。録画の削除はEPGStation API経由で、確認ダイアログ・`ARMS_ADMIN_ALLOW_BOOKING` ガード付き、履歴には「削除済み」として残ります。再生リンクは `ARMS_EPG_PUBLIC_URL`（未設定なら `ARMS_EPG_URL` から導出）。詳細は docs/phase-j-library.md。
 - Discord Phase C2: 毎朝の録画予定サマリー（時刻・有効/無効・0件送信を設定、取消ボタン付き）と、録画枠の競合確認（A優先／B優先／両方代替枠で）を追加。どちらも初期は無効で、回答は次回の判定に反映されます。詳細は docs/discord-phase-c2.md。
 - 番組表と録画履歴から概要・番組詳細を保存し、作品画面とDiscordの新作通知に表示します。
